@@ -6,6 +6,9 @@ http:
   port: 8888
   write_timeout: 30s
   read_timeout: 30s
+  shutdown_timeout: 15s
+  prefork: false
+  proxy_header: ""
 log:
   file_location: "logs"
   file_max_size: 50
@@ -22,6 +25,7 @@ database:
   max_idle_conn: 10
   conn_max_lifetime: 10m
   max_open_conn: 100
+  log_level: "warn"
 jwt:
   secret: ""
   expire: 30m

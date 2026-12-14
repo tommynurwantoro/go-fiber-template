@@ -14,14 +14,27 @@ func LimiterConfig() fiber.Handler {
 		Max:        20,
 		Expiration: 15 * time.Minute,
 		LimitReached: func(c *fiber.Ctx) error {
+			traceID, _ := c.Locals("traceId").(string)
 			return c.Status(fiber.StatusTooManyRequests).JSON(
 				formatter.NewErrorResponse(
 					formatter.TooManyRequest,
 					"Too many requests, please try again later",
-					c.Get("traceId"),
+					traceID,
 				),
 			)
 		},
 		SkipSuccessfulRequests: true,
 	})
+}
+
+// ResolveErrors runs the app's ErrorHandler as soon as a downstream handler
+// returns an error, so the response status is final when outer middleware reads it.
+// Register it directly after LimiterConfig: the limiter's SkipSuccessfulRequests
+// checks c.Response().StatusCode() right after c.Next(), and without this every
+// returned error (failed login, ...) still looks like a 200 and is not counted.
+func ResolveErrors(c *fiber.Ctx) error {
+	if err := c.Next(); err != nil {
+		return c.App().ErrorHandler(c, err)
+	}
+	return nil
 }

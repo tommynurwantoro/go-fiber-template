@@ -24,7 +24,7 @@ func (r *Router) Startup() error {
 	healthCheck := r.App.Group("/health-check")
 	healthCheck.Get("/", r.HealthCheckHandler.Check)
 
-	auth := r.App.Group("/auth")
+	auth := r.App.Group(rest.AuthRoutePrefix) // rate limited, see rest.Fiber.Startup
 	auth.Post("/register", r.AuthHandler.Register)
 	auth.Post("/login", r.AuthHandler.Login)
 	auth.Post("/logout", r.AuthHandler.Logout)

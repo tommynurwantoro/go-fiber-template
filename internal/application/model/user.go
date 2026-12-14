@@ -1,15 +1,15 @@
 package model
 
 type GetUserRequest struct {
-	Page   int    `json:"page" validate:"omitempty,number,max=50" example:"1"`
-	Limit  int    `json:"limit" validate:"omitempty,number,max=50" example:"10"`
+	Page   int    `json:"page" validate:"min=1" example:"1"`
+	Limit  int    `json:"limit" validate:"min=1,max=100" example:"10"`
 	Search string `json:"search" validate:"omitempty,max=50" example:"example"`
 }
 
 type CreateUserRequest struct {
 	Name     string `json:"name" validate:"required,max=50" example:"fake name"`
 	Email    string `json:"email" validate:"required,email,max=50" example:"fake@example.com"`
-	Password string `json:"password" validate:"required,min=8,max=20,password" example:"password1"`
+	Password string `json:"password" validate:"required,min=8,max=72,strong-password" example:"Passw0rd!"`
 	Role     string `json:"role" validate:"required,oneof=user admin,max=50" example:"user"`
 }
 
@@ -22,15 +22,15 @@ type CreateUserResponse struct {
 }
 
 type UpdatePassOrVerifyRequest struct {
-	Password      string `json:"password" validate:"omitempty,min=8,max=20,password" example:"password1"`
+	Password      string `json:"password" validate:"omitempty,min=8,max=72,strong-password" example:"Passw0rd!"`
 	VerifiedEmail bool   `json:"verified_email" validate:"omitempty,boolean" example:"false"`
 }
 
 type UpdateUserRequest struct {
-	UserID   string `json:"user_id" validate:"required" example:"123e4567-e89b-12d3-a456-426614174000"`
+	UserID   string `json:"-" validate:"required,uuid"`
 	Name     string `json:"name" validate:"omitempty,max=50" example:"fake name"`
 	Email    string `json:"email" validate:"omitempty,email,max=50" example:"fake@example.com"`
-	Password string `json:"password" validate:"omitempty,min=8,max=20,password" example:"password1"`
+	Password string `json:"password" validate:"omitempty,min=8,max=72,strong-password" example:"Passw0rd!"`
 }
 
 type UpdateUserResponse struct {
@@ -42,8 +42,8 @@ type UpdateUserResponse struct {
 }
 
 type CreateGoogleUserRequest struct {
-	Name          string `json:"name" validate:"required,max=50" example:"fake name"`
-	Email         string `json:"email" validate:"required,email,max=50" example:"fake@example.com"`
+	Name          string `json:"name" validate:"required,max=255" example:"fake name"`
+	Email         string `json:"email" validate:"required,email,max=255" example:"fake@example.com"`
 	VerifiedEmail bool   `json:"verified_email" validate:"omitempty,boolean" example:"false"`
 }
 

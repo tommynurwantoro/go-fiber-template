@@ -186,7 +186,7 @@ The app uses [config.yaml](config.yaml) as the primary configuration file. Envir
 ```yaml
 app_name: ""
 app_version: ""
-environment: ""  # prod || dev
+environment: ""  # production || development
 
 http:
   host: "0.0.0.0"
@@ -202,7 +202,7 @@ database:
 jwt:
   secret: ""
   expire: 30m
-  refresh_expire: 7d
+  refresh_expire: 7       # days
 
 smtp:
   host: ""
@@ -221,7 +221,7 @@ oauth2:
 # server configuration
 APP_NAME=app
 APP_VERSION=v1.0.0
-APP_PORT=8888
+HTTP_PORT=8888
 ENVIRONMENT=development
 
 # database configuration
@@ -242,9 +242,9 @@ SMTP_PASSWORD=changemeinproduction
 SMTP_FROM=support@yourapp.com
 
 # OAuth2 configuration
-GOOGLE_CLIENT_ID=yourapps.googleusercontent.com
-GOOGLE_CLIENT_SECRET=thisisasamplesecret
-REDIRECT_URL=http://localhost:8888/auth/google-callback
+OAUTH2_GOOGLE_CLIENT_ID=yourapps.googleusercontent.com
+OAUTH2_GOOGLE_CLIENT_SECRET=thisisasamplesecret
+OAUTH2_REDIRECT_URL=http://localhost:8888/auth/google-callback
 ```
 
 ## Project Structure
@@ -324,21 +324,24 @@ The error handling process sends an error response in the following format:
 
 ```json
 {
-  "status": "error",
-  "message": "Not found",
-  "traceId": "request-id"
+  "status": "APP04",
+  "message": "user not found",
+  "trace_id": "request-id"
 }
 ```
 
-Fiber provides a custom error struct using `fiber.NewError()`, where you can specify a response code and a message. This error can then be returned from any part of your code, and Fiber's `ErrorHandler` will automatically catch it.
+`status` is an app code (`APP03` invalid request, `APP04` not found, `APP06` conflict, `APP07` unauthorized, `APP05` internal error, ...). Validation failures add an `error_list` with one message per field. Unexpected errors return a generic `Internal server error` message; details go to the logs only.
 
-For example, if you are trying to retrieve a user from the database but the user is not found:
+Repositories translate database errors into domain errors from `internal/domain/myerrors`, and `internal/adapter/rest/error_mapper.go` maps each domain error to an HTTP status (`StatusMap`) and an app code (`CodeMap`). For example, when a user is not found:
 
 ```go
+// repository
 if errors.Is(err, gorm.ErrRecordNotFound) {
-    return fiber.NewError(fiber.StatusNotFound, "User not found")
+    return nil, myerrors.ErrUserNotFound // -> 404 + APP04 via the error maps
 }
 ```
+
+Every new domain error needs an entry in both maps, otherwise it is returned as a 500.
 
 ## Validation
 

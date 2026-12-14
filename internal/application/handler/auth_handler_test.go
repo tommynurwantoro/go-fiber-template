@@ -1,0 +1,222 @@
+package handler
+
+import (
+	"app/config"
+	emailMocks "app/internal/adapter/email/mocks"
+	"app/internal/adapter/oauth"
+	oauthMocks "app/internal/adapter/oauth/mocks"
+	"app/internal/adapter/rest"
+	"app/internal/application/model"
+	"app/internal/application/service/mocks"
+	"app/internal/domain"
+	"app/internal/domain/myerrors"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+)
+
+type handlerDeps struct {
+	auth   *mocks.MockAuthService
+	tokens *mocks.MockTokenService
+	users  *mocks.MockUserService
+	email  *emailMocks.MockEmailAdapter
+	google *oauthMocks.MockGoogleAdapter
+}
+
+func newDeps(t *testing.T) *handlerDeps {
+	ctrl := gomock.NewController(t)
+	return &handlerDeps{
+		auth:   mocks.NewMockAuthService(ctrl),
+		tokens: mocks.NewMockTokenService(ctrl),
+		users:  mocks.NewMockUserService(ctrl),
+		email:  emailMocks.NewMockEmailAdapter(ctrl),
+		google: oauthMocks.NewMockGoogleAdapter(ctrl),
+	}
+}
+
+// newApp wires handlers onto a Fiber app with the real error handler. currentUser,
+// when set, is placed in Locals the way JWTAuth does.
+func newApp(d *handlerDeps, currentUser *domain.User) *fiber.App {
+	authH := &AuthHandlerImpl{
+		Conf:          &config.Config{Environment: "production"},
+		AuthService:   d.auth,
+		EmailAdapter:  d.email,
+		GoogleAdapter: d.google,
+		TokenService:  d.tokens,
+		UserService:   d.users,
+	}
+	userH := &UserHandlerImpl{UserService: d.users, TokenService: d.tokens}
+
+	app := fiber.New(fiber.Config{ErrorHandler: rest.ErrorHandler(rest.CodeMap, rest.StatusMap)})
+	withUser := func(c *fiber.Ctx) error {
+		if currentUser != nil {
+			c.Locals("user", currentUser)
+		}
+		return c.Next()
+	}
+	app.Get("/auth/google", authH.GoogleLogin)
+	app.Get("/auth/google-callback", authH.GoogleCallback)
+	app.Post("/auth/forgot-password", authH.ForgotPassword)
+	app.Post("/auth/send-verification-email", withUser, authH.SendVerificationEmail)
+	app.Patch("/v1/users/:userId", userH.UpdateUser)
+	return app
+}
+
+type apiResponse struct {
+	Status  string `json:"status"`
+	Message string `json:"message"`
+}
+
+func do(t *testing.T, app *fiber.App, req *http.Request) (*http.Response, apiResponse) {
+	t.Helper()
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	var parsed apiResponse
+	_ = json.Unmarshal(body, &parsed)
+	return resp, parsed
+}
+
+func jsonReq(method, path, body string) *http.Request {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
+	return req
+}
+
+// ==================== Google OAuth ====================
+
+func TestGoogleLogin_SetsHardenedStateCookie(t *testing.T) {
+	d := newDeps(t)
+	d.google.EXPECT().AuthCodeURL(gomock.Any()).Return("https://accounts.google.com/o/oauth2/auth?x=y")
+
+	resp, _ := do(t, newApp(d, nil), httptest.NewRequest(http.MethodGet, "/auth/google", nil))
+
+	assert.Equal(t, fiber.StatusSeeOther, resp.StatusCode)
+	cookie := resp.Header.Get(fiber.HeaderSetCookie)
+	assert.Contains(t, cookie, "oauth_state=")
+	assert.Contains(t, strings.ToLower(cookie), "httponly")
+	assert.Contains(t, strings.ToLower(cookie), "secure")
+	assert.Contains(t, strings.ToLower(cookie), "samesite=lax")
+}
+
+// Regression: an empty state with no cookie used to pass the CSRF check ("" == "").
+func TestGoogleCallback_RejectsMissingOrMismatchedState(t *testing.T) {
+	cases := map[string]struct{ query, cookie string }{
+		"no state, no cookie": {"/auth/google-callback?code=c", ""},
+		"state, no cookie":    {"/auth/google-callback?code=c&state=abc", ""},
+		"cookie, no state":    {"/auth/google-callback?code=c", "abc"},
+		"mismatch":            {"/auth/google-callback?code=c&state=abc", "xyz"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			d := newDeps(t) // no adapter or service calls expected
+			req := httptest.NewRequest(http.MethodGet, tc.query, nil)
+			if tc.cookie != "" {
+				req.AddCookie(&http.Cookie{Name: "oauth_state", Value: tc.cookie})
+			}
+			resp, body := do(t, newApp(d, nil), req)
+			assert.Equal(t, fiber.StatusUnauthorized, resp.StatusCode)
+			assert.Equal(t, "APP07", body.Status)
+		})
+	}
+}
+
+func TestGoogleCallback_ProviderFailureIsGeneric(t *testing.T) {
+	d := newDeps(t)
+	d.google.EXPECT().GetUserInfo(gomock.Any(), "c").Return(nil, errors.New("oauth2: invalid_grant secret detail"))
+
+	req := httptest.NewRequest(http.MethodGet, "/auth/google-callback?code=c&state=s1", nil)
+	req.AddCookie(&http.Cookie{Name: "oauth_state", Value: "s1"})
+	resp, body := do(t, newApp(d, nil), req)
+
+	assert.Equal(t, fiber.StatusUnauthorized, resp.StatusCode)
+	assert.NotContains(t, body.Message, "secret detail")
+}
+
+func TestGoogleCallback_Success(t *testing.T) {
+	d := newDeps(t)
+	userID := uuid.New()
+	d.google.EXPECT().GetUserInfo(gomock.Any(), "c").
+		Return(&oauth.GoogleUserInfo{Email: "g@example.com", Name: "G", VerifiedEmail: true}, nil)
+	d.users.EXPECT().CreateGoogleUser(gomock.Any(), &model.CreateGoogleUserRequest{
+		Name: "G", Email: "g@example.com", VerifiedEmail: true,
+	}).Return(&domain.User{ID: userID}, nil)
+	d.tokens.EXPECT().GenerateAuthTokens(gomock.Any(), userID.String()).Return(
+		&domain.Token{Token: "a", Expires: time.Now()}, &domain.Token{Token: "r", Expires: time.Now()}, nil,
+	)
+
+	req := httptest.NewRequest(http.MethodGet, "/auth/google-callback?code=c&state=s1", nil)
+	req.AddCookie(&http.Cookie{Name: "oauth_state", Value: "s1"})
+	resp, _ := do(t, newApp(d, nil), req)
+
+	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
+}
+
+// ==================== Forgot password ====================
+
+func TestForgotPassword_SameResponseForUnknownEmail(t *testing.T) {
+	known := newDeps(t)
+	known.tokens.EXPECT().GenerateResetPasswordToken(gomock.Any(), gomock.Any()).
+		Return(&domain.Token{Token: "reset"}, nil)
+	known.email.EXPECT().SendResetPasswordEmail("a@example.com", "reset").Return(nil)
+	knownResp, knownBody := do(t, newApp(known, nil),
+		jsonReq(http.MethodPost, "/auth/forgot-password", `{"email":"a@example.com"}`))
+
+	unknown := newDeps(t) // no email may be sent
+	unknown.tokens.EXPECT().GenerateResetPasswordToken(gomock.Any(), gomock.Any()).
+		Return(nil, myerrors.ErrUserNotFound)
+	unknownResp, unknownBody := do(t, newApp(unknown, nil),
+		jsonReq(http.MethodPost, "/auth/forgot-password", `{"email":"nobody@example.com"}`))
+
+	assert.Equal(t, fiber.StatusOK, knownResp.StatusCode)
+	assert.Equal(t, knownResp.StatusCode, unknownResp.StatusCode)
+	assert.Equal(t, knownBody, unknownBody)
+}
+
+// ==================== Send verification email ====================
+
+// Regression: the email used to be addressed to the user ID.
+func TestSendVerificationEmail_UsesUserEmail(t *testing.T) {
+	d := newDeps(t)
+	user := &domain.User{ID: uuid.New(), Email: "me@example.com"}
+	d.tokens.EXPECT().GenerateVerifyEmailToken(gomock.Any(), user.ID.String()).Return(&domain.Token{Token: "v"}, nil)
+	d.email.EXPECT().SendVerificationEmail("me@example.com", "v").Return(nil)
+
+	resp, _ := do(t, newApp(d, user), httptest.NewRequest(http.MethodPost, "/auth/send-verification-email", nil))
+	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
+}
+
+func TestSendVerificationEmail_NoUserIsUnauthorized(t *testing.T) {
+	resp, _ := do(t, newApp(newDeps(t), nil), httptest.NewRequest(http.MethodPost, "/auth/send-verification-email", nil))
+	assert.Equal(t, fiber.StatusUnauthorized, resp.StatusCode)
+}
+
+// ==================== Update user ====================
+
+// Regression: the body could overwrite the user ID taken from the path.
+func TestUpdateUser_PathIDWinsOverBody(t *testing.T) {
+	d := newDeps(t)
+	pathID := uuid.New()
+	d.users.EXPECT().UpdateUser(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ any, req *model.UpdateUserRequest) (*domain.User, error) {
+			assert.Equal(t, pathID.String(), req.UserID)
+			return &domain.User{ID: pathID, Name: req.Name}, nil
+		})
+
+	body := `{"user_id":"` + uuid.NewString() + `","name":"New"}`
+	resp, _ := do(t, newApp(d, nil), jsonReq(http.MethodPatch, "/v1/users/"+pathID.String(), body))
+	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
+}

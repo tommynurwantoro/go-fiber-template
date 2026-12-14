@@ -21,7 +21,7 @@ const docTemplate = `{
     "paths": {
         "/auth/forgot-password": {
             "post": {
-                "description": "Send a reset password email. Requires email and current password for verification.",
+                "description": "Send a reset password email. Always returns 200 whether or not the email is registered.",
                 "consumes": [
                     "application/json"
                 ],
@@ -34,7 +34,7 @@ const docTemplate = `{
                 "summary": "Forgot password",
                 "parameters": [
                     {
-                        "description": "Request body (email, password for verification)",
+                        "description": "Request body (email)",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -54,18 +54,6 @@ const docTemplate = `{
                         "description": "Invalid request body or validation failed",
                         "schema": {
                             "$ref": "#/definitions/model.ErrorInvalidRequest"
-                        }
-                    },
-                    "401": {
-                        "description": "Invalid email or password",
-                        "schema": {
-                            "$ref": "#/definitions/model.ErrorFailedLogin"
-                        }
-                    },
-                    "404": {
-                        "description": "User not found",
-                        "schema": {
-                            "$ref": "#/definitions/model.ErrorNotFound"
                         }
                     }
                 }
@@ -145,7 +133,7 @@ const docTemplate = `{
                 "summary": "Login",
                 "parameters": [
                     {
-                        "description": "Request body (email, password with strong-password validation)",
+                        "description": "Request body (email, password)",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -901,9 +889,9 @@ const docTemplate = `{
                 },
                 "password": {
                     "type": "string",
-                    "maxLength": 20,
+                    "maxLength": 72,
                     "minLength": 8,
-                    "example": "password1"
+                    "example": "Passw0rd!"
                 },
                 "role": {
                     "type": "string",
@@ -950,9 +938,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP06"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -967,9 +955,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP07"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -984,9 +972,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP07"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -1001,9 +989,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP07"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -1018,9 +1006,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP07"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -1035,9 +1023,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP03"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -1052,9 +1040,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP04"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -1069,9 +1057,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP07"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -1080,20 +1068,13 @@ const docTemplate = `{
         "model.ForgotPasswordRequest": {
             "type": "object",
             "required": [
-                "email",
-                "password"
+                "email"
             ],
             "properties": {
                 "email": {
                     "type": "string",
                     "maxLength": 50,
                     "example": "fake@example.com"
-                },
-                "password": {
-                    "type": "string",
-                    "maxLength": 20,
-                    "minLength": 8,
-                    "example": "password1"
                 }
             }
         },
@@ -1211,9 +1192,8 @@ const docTemplate = `{
                 },
                 "password": {
                     "type": "string",
-                    "maxLength": 20,
-                    "minLength": 8,
-                    "example": "password1"
+                    "maxLength": 72,
+                    "example": "Passw0rd!"
                 }
             }
         },
@@ -1246,7 +1226,7 @@ const docTemplate = `{
             "properties": {
                 "refresh_token": {
                     "type": "string",
-                    "maxLength": 255,
+                    "maxLength": 1024,
                     "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg"
                 }
             }
@@ -1259,7 +1239,7 @@ const docTemplate = `{
             "properties": {
                 "refresh_token": {
                     "type": "string",
-                    "maxLength": 255,
+                    "maxLength": 1024,
                     "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg"
                 }
             }
@@ -1297,9 +1277,9 @@ const docTemplate = `{
                 },
                 "password": {
                     "type": "string",
-                    "maxLength": 20,
+                    "maxLength": 72,
                     "minLength": 8,
-                    "example": "password1"
+                    "example": "Passw0rd!"
                 }
             }
         },
@@ -1345,13 +1325,13 @@ const docTemplate = `{
             "properties": {
                 "password": {
                     "type": "string",
-                    "maxLength": 20,
+                    "maxLength": 72,
                     "minLength": 8,
-                    "example": "password1"
+                    "example": "Passw0rd!"
                 },
                 "token": {
                     "type": "string",
-                    "maxLength": 255,
+                    "maxLength": 1024,
                     "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg"
                 }
             }
@@ -1371,9 +1351,6 @@ const docTemplate = `{
         },
         "model.UpdateUserRequest": {
             "type": "object",
-            "required": [
-                "user_id"
-            ],
             "properties": {
                 "email": {
                     "type": "string",
@@ -1387,13 +1364,9 @@ const docTemplate = `{
                 },
                 "password": {
                     "type": "string",
-                    "maxLength": 20,
+                    "maxLength": 72,
                     "minLength": 8,
-                    "example": "password1"
-                },
-                "user_id": {
-                    "type": "string",
-                    "example": "123e4567-e89b-12d3-a456-426614174000"
+                    "example": "Passw0rd!"
                 }
             }
         },
@@ -1430,7 +1403,7 @@ const docTemplate = `{
             "properties": {
                 "token": {
                     "type": "string",
-                    "maxLength": 255,
+                    "maxLength": 1024,
                     "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg"
                 }
             }

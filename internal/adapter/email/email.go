@@ -7,6 +7,7 @@ import (
 	"gopkg.in/gomail.v2"
 )
 
+//go:generate mockgen -source=email.go -destination=mocks/email.go -package=mocks
 type EmailAdapter interface {
 	SendEmail(to, subject, body string) error
 	SendResetPasswordEmail(to, token string) error

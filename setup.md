@@ -119,7 +119,6 @@ Apply all of the following replacements:
 
 - Rename service `go-app` to `<docker-service-name>` (the service key under `services:`)
 - Update `image: go-app` to `image: <docker-service-name>`
-- Update volume mount path `.:/usr/src/go-app` to `.:/usr/src/<docker-service-name>`
 - Rename network `go-network` to `<docker-network-name>` in these locations:
   - `networks:` definition at the bottom of the file
   - `networks:` references under `adminer`, `postgresdb`, and `go-app` services

@@ -23,6 +23,11 @@ var CodeMap = map[error]formatter.Status{
 	myerrors.ErrEmailAlreadyInUse:      formatter.DataConflict,
 	myerrors.ErrInvalidEmailOrPassword: formatter.Unauthorized,
 	myerrors.ErrInvalidPassword:        formatter.Unauthorized,
+
+	// Auth / OAuth errors
+	myerrors.ErrOAuthStateMismatch:       formatter.Unauthorized,
+	myerrors.ErrOAuthFailed:              formatter.Unauthorized,
+	myerrors.ErrProviderEmailNotVerified: formatter.Unauthorized,
 }
 
 var StatusMap = map[error]int{
@@ -41,4 +46,9 @@ var StatusMap = map[error]int{
 	myerrors.ErrEmailAlreadyInUse:      fiber.StatusConflict,
 	myerrors.ErrInvalidEmailOrPassword: fiber.StatusUnauthorized,
 	myerrors.ErrInvalidPassword:        fiber.StatusUnauthorized,
+
+	// Auth / OAuth errors
+	myerrors.ErrOAuthStateMismatch:       fiber.StatusUnauthorized,
+	myerrors.ErrOAuthFailed:              fiber.StatusUnauthorized,
+	myerrors.ErrProviderEmailNotVerified: fiber.StatusForbidden,
 }

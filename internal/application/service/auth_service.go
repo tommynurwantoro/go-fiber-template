@@ -6,9 +6,9 @@ import (
 	"app/internal/domain"
 	"app/internal/domain/myerrors"
 	"app/internal/pkg/crypto"
-	"app/internal/pkg/token"
 	"app/internal/pkg/validator"
 	"context"
+	"errors"
 )
 
 //go:generate mockgen -source=auth_service.go -destination=mocks/auth_service.go -package=mocks
@@ -53,10 +53,17 @@ func (s *AuthServiceImpl) Login(ctx context.Context, req *model.LoginRequest) (*
 
 	user, err := s.UserService.GetUserByEmail(ctx, req.Email)
 	if err != nil {
+		if errors.Is(err, myerrors.ErrUserNotFound) {
+			// Same error and same bcrypt cost as a wrong password, so callers
+			// cannot tell which emails are registered.
+			crypto.CompareDummyPassword(req.Password)
+			return nil, myerrors.ErrInvalidEmailOrPassword
+		}
 		return nil, err
 	}
 
-	if !crypto.CheckPasswordHash(req.Password, user.Password) {
+	// Accounts created through Google have no password and cannot log in this way.
+	if user.Password == "" || !crypto.CheckPasswordHash(req.Password, user.Password) {
 		return nil, myerrors.ErrInvalidEmailOrPassword
 	}
 
@@ -104,28 +111,19 @@ func (s *AuthServiceImpl) ResetPassword(ctx context.Context, req *model.ResetPas
 		return err
 	}
 
-	userID, err := token.VerifyToken(req.Token, s.Conf.JWT.Secret, domain.TokenTypeResetPassword.String())
-	if err != nil {
-		return err
-	}
-
-	user, err := s.UserService.GetUserByID(ctx, userID)
+	userID, err := s.TokenService.ConsumeToken(ctx, req.Token, domain.TokenTypeResetPassword)
 	if err != nil {
 		return err
 	}
 
 	if errUpdate := s.UserService.UpdatePassOrVerify(ctx, &model.UpdatePassOrVerifyRequest{
-		Password:      req.Password,
-		VerifiedEmail: user.VerifiedEmail,
-	}, user.ID.String()); errUpdate != nil {
+		Password: req.Password,
+	}, userID); errUpdate != nil {
 		return errUpdate
 	}
 
-	if errToken := s.TokenService.DeleteToken(ctx, domain.TokenTypeResetPassword, user.ID.String()); errToken != nil {
-		return errToken
-	}
-
-	return nil
+	// A password reset ends every existing session.
+	return s.TokenService.DeleteAllToken(ctx, userID)
 }
 
 func (s *AuthServiceImpl) VerifyEmail(ctx context.Context, req *model.VerifyEmailRequest) error {
@@ -133,19 +131,12 @@ func (s *AuthServiceImpl) VerifyEmail(ctx context.Context, req *model.VerifyEmai
 		return err
 	}
 
-	userID, err := token.VerifyToken(req.Token, s.Conf.JWT.Secret, domain.TokenTypeVerifyEmail.String())
+	userID, err := s.TokenService.ConsumeToken(ctx, req.Token, domain.TokenTypeVerifyEmail)
 	if err != nil {
 		return err
 	}
 
-	user, err := s.UserService.GetUserByID(ctx, userID)
-	if err != nil {
-		return err
-	}
-
-	if delErr := s.TokenService.DeleteToken(ctx, domain.TokenTypeVerifyEmail, user.ID.String()); delErr != nil {
-		return delErr
-	}
-
-	return nil
+	return s.UserService.UpdatePassOrVerify(ctx, &model.UpdatePassOrVerifyRequest{
+		VerifiedEmail: true,
+	}, userID)
 }

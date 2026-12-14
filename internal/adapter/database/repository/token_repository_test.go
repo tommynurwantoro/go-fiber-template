@@ -183,3 +183,38 @@ func (s *tokenRepositoryTestSuite) TestGetByTokenAndUserID_Error() {
 	s.Nil(found)
 	s.True(errors.Is(err, myerrors.ErrGetTokenByUserIDFailed))
 }
+
+func (s *tokenRepositoryTestSuite) TestGetByTokenAndUserID_ExpiredIsNotFound() {
+	userID := uuid.Must(uuid.NewV7())
+	_, err := s.repo.Create(s.ctx, s.makeToken("old", userID, domain.TokenTypeRefresh, time.Now().UTC().Add(-time.Minute)))
+	s.Require().NoError(err)
+
+	_, err = s.repo.GetByTokenAndUserID(s.ctx, "old", userID.String())
+	s.ErrorIs(err, myerrors.ErrTokenNotFound)
+}
+
+func (s *tokenRepositoryTestSuite) TestDeleteByTokenAndUserID_IsSingleUse() {
+	userID := uuid.Must(uuid.NewV7())
+	_, err := s.repo.Create(s.ctx, s.makeToken("reset", userID, domain.TokenTypeResetPassword, time.Now().UTC().Add(time.Hour)))
+	s.Require().NoError(err)
+
+	s.NoError(s.repo.DeleteByTokenAndUserID(s.ctx, domain.TokenTypeResetPassword, "reset", userID.String()))
+	s.ErrorIs(
+		s.repo.DeleteByTokenAndUserID(s.ctx, domain.TokenTypeResetPassword, "reset", userID.String()),
+		myerrors.ErrTokenNotFound,
+		"second use must fail",
+	)
+}
+
+func (s *tokenRepositoryTestSuite) TestDeleteByTokenAndUserID_RejectsExpiredWrongTypeWrongUser() {
+	userID := uuid.Must(uuid.NewV7())
+	_, err := s.repo.Create(s.ctx, s.makeToken("expired", userID, domain.TokenTypeVerifyEmail, time.Now().UTC().Add(-time.Minute)))
+	s.Require().NoError(err)
+	_, err = s.repo.Create(s.ctx, s.makeToken("valid", userID, domain.TokenTypeVerifyEmail, time.Now().UTC().Add(time.Hour)))
+	s.Require().NoError(err)
+
+	s.ErrorIs(s.repo.DeleteByTokenAndUserID(s.ctx, domain.TokenTypeVerifyEmail, "expired", userID.String()), myerrors.ErrTokenNotFound)
+	s.ErrorIs(s.repo.DeleteByTokenAndUserID(s.ctx, domain.TokenTypeResetPassword, "valid", userID.String()), myerrors.ErrTokenNotFound)
+	s.ErrorIs(s.repo.DeleteByTokenAndUserID(s.ctx, domain.TokenTypeVerifyEmail, "valid", uuid.NewString()), myerrors.ErrTokenNotFound)
+	s.NoError(s.repo.DeleteByTokenAndUserID(s.ctx, domain.TokenTypeVerifyEmail, "valid", userID.String()))
+}

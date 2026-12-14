@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
 	"github.com/tommynurwantoro/golog"
 )
 
@@ -32,8 +33,7 @@ type UserServiceImpl struct {
 
 func (u *UserServiceImpl) GetUsers(ctx context.Context, req *model.GetUserRequest) ([]domain.User, int64, error) {
 	if err := u.Validator.Validate(ctx, req); err != nil {
-		golog.Error("Error validating get users request", err)
-		return nil, 0, myerrors.ErrInvalidRequest
+		return nil, 0, err
 	}
 
 	offset := (req.Page - 1) * req.Limit
@@ -65,8 +65,7 @@ func (u *UserServiceImpl) GetUserByEmail(ctx context.Context, email string) (*do
 
 func (u *UserServiceImpl) CreateUser(ctx context.Context, req *model.CreateUserRequest) (*domain.User, error) {
 	if err := u.Validator.Validate(ctx, req); err != nil {
-		golog.Error("Error validating create user request", err)
-		return nil, myerrors.ErrInvalidRequest
+		return nil, err
 	}
 
 	hashedPassword, err := crypto.HashPassword(req.Password)
@@ -92,8 +91,7 @@ func (u *UserServiceImpl) CreateUser(ctx context.Context, req *model.CreateUserR
 
 func (u *UserServiceImpl) UpdateUser(ctx context.Context, req *model.UpdateUserRequest) (*domain.User, error) {
 	if err := u.Validator.Validate(ctx, req); err != nil {
-		golog.Error("Error validating update user request", err)
-		return nil, myerrors.ErrInvalidRequest
+		return nil, err
 	}
 
 	if req.Email == "" && req.Name == "" && req.Password == "" {
@@ -109,7 +107,13 @@ func (u *UserServiceImpl) UpdateUser(ctx context.Context, req *model.UpdateUserR
 		req.Password = hashedPassword
 	}
 
+	userID, err := uuid.Parse(req.UserID)
+	if err != nil {
+		return nil, myerrors.ErrInvalidRequest
+	}
+
 	updateBody := &domain.User{
+		ID:       userID,
 		Name:     req.Name,
 		Password: req.Password,
 		Email:    req.Email,
@@ -129,8 +133,7 @@ func (u *UserServiceImpl) UpdatePassOrVerify(
 	id string,
 ) error {
 	if err := u.Validator.Validate(ctx, req); err != nil {
-		golog.Error("Error validating update pass or verify request", err)
-		return myerrors.ErrInvalidRequest
+		return err
 	}
 
 	if req.Password == "" && !req.VerifiedEmail {
@@ -173,34 +176,37 @@ func (u *UserServiceImpl) CreateGoogleUser(
 	req *model.CreateGoogleUserRequest,
 ) (*domain.User, error) {
 	if err := u.Validator.Validate(ctx, req); err != nil {
-		golog.Error("Error validating create google user request", err)
-		return nil, myerrors.ErrInvalidRequest
+		return nil, err
+	}
+
+	// Never create or link an account from an email the provider has not verified:
+	// otherwise anyone could claim an existing account by its address.
+	if !req.VerifiedEmail {
+		return nil, myerrors.ErrProviderEmailNotVerified
 	}
 
 	userFromDB, err := u.UserRepository.GetByEmail(ctx, req.Email)
 	if err != nil {
 		if errors.Is(err, myerrors.ErrUserNotFound) {
-			newUser, createErr := u.UserRepository.Create(ctx, &domain.User{
+			return u.UserRepository.Create(ctx, &domain.User{
 				Name:          req.Name,
 				Email:         req.Email,
-				VerifiedEmail: req.VerifiedEmail,
+				Role:          "user",
+				VerifiedEmail: true,
 			})
-			if createErr != nil {
-				return nil, createErr
-			}
-
-			return newUser, nil
 		}
 
 		golog.Error("Error getting user by email", err)
 		return nil, myerrors.ErrGetUserFailed
 	}
 
-	userFromDB.VerifiedEmail = req.VerifiedEmail
-	updatedUser, err := u.UserRepository.Update(ctx, userFromDB)
-	if err != nil {
-		return nil, err
+	if !userFromDB.VerifiedEmail {
+		errVerify := u.UserRepository.UpdatePassOrVerify(ctx, &domain.User{VerifiedEmail: true}, userFromDB.ID.String())
+		if errVerify != nil {
+			return nil, errVerify
+		}
+		userFromDB.VerifiedEmail = true
 	}
 
-	return updatedUser, nil
+	return userFromDB, nil
 }

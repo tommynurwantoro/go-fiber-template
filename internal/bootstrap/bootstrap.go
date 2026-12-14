@@ -66,6 +66,12 @@ func RunService(conf *config.Config) {
 
 	golog.Info("Cleaning up resources...")
 
+	// Drain HTTP first: the container shuts services down in registration order,
+	// which would close the database before Fiber finishes in-flight requests.
+	if err := fiberApp.Shutdown(); err != nil {
+		golog.Error("HTTP server shutdown", err)
+	}
+
 	appContainer.Shutdown()
 
 	golog.Info("Server exited")

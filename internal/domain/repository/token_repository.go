@@ -10,5 +10,8 @@ type TokenRepository interface {
 	Create(ctx context.Context, token *domain.Token) (*domain.Token, error)
 	Delete(ctx context.Context, tokenType domain.TokenType, userID string) error
 	DeleteAll(ctx context.Context, userID string) error
-	GetByTokenAndUserID(ctx context.Context, token, userID string) (*domain.Token, error)
+	// DeleteByTokenAndUserID removes one unexpired token and returns ErrTokenNotFound when
+	// no row matched. Use it to consume single-use tokens atomically.
+	DeleteByTokenAndUserID(ctx context.Context, tokenType domain.TokenType, tokenHash, userID string) error
+	GetByTokenAndUserID(ctx context.Context, tokenHash, userID string) (*domain.Token, error)
 }

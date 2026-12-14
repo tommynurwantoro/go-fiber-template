@@ -10,9 +10,9 @@ import (
 	"app/internal/pkg/token"
 	"app/internal/pkg/validator"
 	"context"
+	"errors"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/tommynurwantoro/golog"
 )
@@ -22,6 +22,9 @@ type TokenService interface {
 	DeleteToken(ctx context.Context, tokenType domain.TokenType, userID string) error
 	DeleteAllToken(ctx context.Context, userID string) error
 	GetTokenByRefreshToken(ctx context.Context, refreshToken string) (*domain.Token, error)
+	// ConsumeToken verifies a single-use token (reset password, verify email) and deletes it
+	// from storage in the same step, so it cannot be used twice. Returns the user ID.
+	ConsumeToken(ctx context.Context, rawToken string, tokenType domain.TokenType) (string, error)
 	GenerateAuthTokens(ctx context.Context, userID string) (*domain.Token, *domain.Token, error)
 	GenerateAccessToken(ctx context.Context, userID string) (*domain.Token, error)
 	GenerateResetPasswordToken(ctx context.Context, req *model.ForgotPasswordRequest) (*domain.Token, error)
@@ -49,71 +52,84 @@ func (s *TokenServiceImpl) GetTokenByRefreshToken(ctx context.Context, refreshTo
 		return nil, err
 	}
 
-	tokenDoc, err := s.TokenRepository.GetByTokenAndUserID(ctx, refreshToken, userID)
+	tokenDoc, err := s.TokenRepository.GetByTokenAndUserID(ctx, crypto.HashToken(refreshToken), userID)
 	if err != nil {
+		if errors.Is(err, myerrors.ErrTokenNotFound) {
+			// Revoked (logout, new login, password reset) or never issued.
+			return nil, myerrors.ErrInvalidToken
+		}
 		return nil, err
 	}
 
 	return tokenDoc, nil
 }
 
+func (s *TokenServiceImpl) ConsumeToken(
+	ctx context.Context, rawToken string, tokenType domain.TokenType,
+) (string, error) {
+	userID, err := token.VerifyToken(rawToken, s.Conf.JWT.Secret, tokenType.String())
+	if err != nil {
+		return "", err
+	}
+
+	errDel := s.TokenRepository.DeleteByTokenAndUserID(ctx, tokenType, crypto.HashToken(rawToken), userID)
+	if errDel != nil {
+		if errors.Is(errDel, myerrors.ErrTokenNotFound) {
+			// Already used, superseded by a newer token, or revoked.
+			return "", myerrors.ErrInvalidToken
+		}
+		return "", errDel
+	}
+
+	return userID, nil
+}
+
 func (s *TokenServiceImpl) GenerateAuthTokens(
 	ctx context.Context,
 	userID string,
 ) (*domain.Token, *domain.Token, error) {
-	accessTokenExpires := time.Now().UTC().Add(s.Conf.JWT.Expire)
-	accessToken, err := s.generateToken(userID, accessTokenExpires, domain.TokenTypeAccess)
-	if err != nil {
-		golog.Error("Error generating access token", err)
-		return nil, nil, myerrors.ErrGenerateTokenFailed
-	}
-
-	accessTokenDomain := &domain.Token{
-		Token:   accessToken,
-		UserID:  uuid.MustParse(userID),
-		Type:    domain.TokenTypeAccess,
-		Expires: accessTokenExpires,
-	}
-
-	refreshTokenExpires := time.Now().UTC().Add(time.Hour * 24 * time.Duration(s.Conf.JWT.RefreshExpire))
-	refreshToken, err := s.generateToken(userID, refreshTokenExpires, domain.TokenTypeRefresh)
-	if err != nil {
-		golog.Error("Error generating refresh token", err)
-		return nil, nil, myerrors.ErrGenerateTokenFailed
-	}
-
-	refreshTokenDomain, err := s.saveToken(ctx, refreshToken, userID, domain.TokenTypeRefresh, refreshTokenExpires)
+	accessToken, err := s.GenerateAccessToken(ctx, userID)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	return accessTokenDomain, refreshTokenDomain, nil
+	refreshTokenExpires := time.Now().UTC().Add(time.Hour * 24 * time.Duration(s.Conf.JWT.RefreshExpire))
+	refreshTokenDomain, err := s.issueAndSave(ctx, userID, domain.TokenTypeRefresh, refreshTokenExpires)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return accessToken, refreshTokenDomain, nil
 }
 
 func (s *TokenServiceImpl) GenerateAccessToken(_ context.Context, userID string) (*domain.Token, error) {
-	accessTokenExpires := time.Now().UTC().Add(s.Conf.JWT.Expire)
-	accessToken, err := s.generateToken(userID, accessTokenExpires, domain.TokenTypeAccess)
+	userUUID, err := uuid.Parse(userID)
+	if err != nil {
+		return nil, myerrors.ErrInvalidTokenUserID
+	}
+
+	expires := time.Now().UTC().Add(s.Conf.JWT.Expire)
+	accessToken, err := token.Sign(userID, domain.TokenTypeAccess.String(), expires, s.Conf.JWT.Secret)
 	if err != nil {
 		golog.Error("Error generating access token", err)
 		return nil, myerrors.ErrGenerateTokenFailed
 	}
 
-	accessTokenDomain := &domain.Token{
+	return &domain.Token{
 		Token:   accessToken,
-		UserID:  uuid.MustParse(userID),
+		UserID:  userUUID,
 		Type:    domain.TokenTypeAccess,
-		Expires: accessTokenExpires,
-	}
-
-	return accessTokenDomain, nil
+		Expires: expires,
+	}, nil
 }
 
+// GenerateResetPasswordToken returns myerrors.ErrUserNotFound for unknown emails.
+// Callers facing the public must not reveal that difference to the client.
 func (s *TokenServiceImpl) GenerateResetPasswordToken(
 	ctx context.Context, req *model.ForgotPasswordRequest,
 ) (*domain.Token, error) {
 	if err := s.Validator.Validate(ctx, req); err != nil {
-		golog.Error("Error validating reset password request", err)
-		return nil, myerrors.ErrInvalidRequest
+		return nil, err
 	}
 
 	user, err := s.UserService.GetUserByEmail(ctx, req.Email)
@@ -121,74 +137,47 @@ func (s *TokenServiceImpl) GenerateResetPasswordToken(
 		return nil, err
 	}
 
-	if !crypto.CheckPasswordHash(req.Password, user.Password) {
-		return nil, myerrors.ErrInvalidPassword
-	}
-
 	expires := time.Now().UTC().Add(s.Conf.JWT.ResetPasswordExpire)
-	resetPasswordToken, err := s.generateToken(user.ID.String(), expires, domain.TokenTypeResetPassword)
-	if err != nil {
-		golog.Error("Error signing reset password token", err)
-		return nil, myerrors.ErrGenerateTokenFailed
-	}
-
-	resetPasswordTokenDomain, err := s.saveToken(
-		ctx, resetPasswordToken, user.ID.String(), domain.TokenTypeResetPassword, expires,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	return resetPasswordTokenDomain, nil
+	return s.issueAndSave(ctx, user.ID.String(), domain.TokenTypeResetPassword, expires)
 }
 
 func (s *TokenServiceImpl) GenerateVerifyEmailToken(ctx context.Context, userID string) (*domain.Token, error) {
 	expires := time.Now().UTC().Add(s.Conf.JWT.VerifyEmailExpire)
-	verifyEmailToken, err := s.generateToken(userID, expires, domain.TokenTypeVerifyEmail)
+	return s.issueAndSave(ctx, userID, domain.TokenTypeVerifyEmail, expires)
+}
+
+// issueAndSave signs a token, replaces any previous token of the same type for the user,
+// and stores only its SHA-256 hash. The returned Token carries the raw value for the caller.
+func (s *TokenServiceImpl) issueAndSave(
+	ctx context.Context, userID string, tokenType domain.TokenType, expires time.Time,
+) (*domain.Token, error) {
+	userUUID, err := uuid.Parse(userID)
 	if err != nil {
-		golog.Error("Error generating verify email token", err)
+		return nil, myerrors.ErrInvalidTokenUserID
+	}
+
+	rawToken, err := token.Sign(userID, tokenType.String(), expires, s.Conf.JWT.Secret)
+	if err != nil {
+		golog.Error("Error signing token", err)
 		return nil, myerrors.ErrGenerateTokenFailed
 	}
 
-	verifyEmailTokenDomain, err := s.saveToken(ctx, verifyEmailToken, userID, domain.TokenTypeVerifyEmail, expires)
-	if err != nil {
-		return nil, err
-	}
-
-	return verifyEmailTokenDomain, nil
-}
-
-func (s *TokenServiceImpl) generateToken(userID string, expires time.Time, tokenType domain.TokenType) (string, error) {
-	claims := jwt.MapClaims{
-		"user_id":    userID,
-		"issued_at":  time.Now().Unix(),
-		"expires_at": expires.Unix(),
-		"token_type": tokenType.String(),
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-
-	return token.SignedString([]byte(s.Conf.JWT.Secret))
-}
-
-func (s *TokenServiceImpl) saveToken(
-	ctx context.Context, token, userID string, tokenType domain.TokenType, expires time.Time,
-) (*domain.Token, error) {
-	if err := s.TokenRepository.Delete(ctx, tokenType, userID); err != nil {
-		golog.Error("Error deleting token", err)
+	if errDel := s.TokenRepository.Delete(ctx, tokenType, userID); errDel != nil {
+		golog.Error("Error deleting token", errDel)
 		return nil, myerrors.ErrDeleteTokenFailed
 	}
 
-	tokenDoc := &domain.Token{
-		Token:   token,
-		UserID:  uuid.MustParse(userID),
+	saved, err := s.TokenRepository.Create(ctx, &domain.Token{
+		Token:   crypto.HashToken(rawToken),
+		UserID:  userUUID,
 		Type:    tokenType,
 		Expires: expires,
-	}
-
-	savedToken, err := s.TokenRepository.Create(ctx, tokenDoc)
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	return savedToken, nil
+	result := *saved
+	result.Token = rawToken
+	return &result, nil
 }

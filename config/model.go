@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -25,6 +26,15 @@ type HttpConfig struct {
 	Port         int           `mapstructure:"port"`
 	WriteTimeout time.Duration `mapstructure:"write_timeout"`
 	ReadTimeout  time.Duration `mapstructure:"read_timeout"`
+	// ShutdownTimeout bounds how long in-flight requests may run after SIGTERM.
+	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout"`
+	// Prefork runs one process per CPU. Each child opens its own DB pool and keeps
+	// its own in-memory rate limiter, so leave it off unless you account for that.
+	Prefork bool `mapstructure:"prefork"`
+	// ProxyHeader is the header holding the real client IP (e.g. X-Forwarded-For)
+	// when running behind a load balancer. Empty means use the TCP peer address.
+	// Only set it when every request passes through a proxy you control.
+	ProxyHeader string `mapstructure:"proxy_header"`
 }
 
 type LogConfig struct {
@@ -45,6 +55,9 @@ type DatabaseConfig struct {
 	MaxIdleConn     int           `mapstructure:"max_idle_conn"`
 	ConnMaxLifetime time.Duration `mapstructure:"conn_max_lifetime"`
 	MaxOpenConn     int           `mapstructure:"max_open_conn"`
+	// LogLevel for SQL logging: silent, error, warn or info. "info" logs every
+	// statement with its parameters, including password and token hashes.
+	LogLevel string `mapstructure:"log_level"`
 }
 
 type JWTConfig struct {
@@ -88,4 +101,35 @@ func (c *Config) Load() {
 	if err != nil {
 		panic(fmt.Errorf("failed to unmarshal config: %w", err))
 	}
+
+	if errValidate := c.Validate(); errValidate != nil {
+		panic(fmt.Errorf("invalid config: %w", errValidate))
+	}
+}
+
+const minProductionSecretLen = 32
+
+// Validate fails fast on settings that would make the service insecure or broken.
+func (c *Config) Validate() error {
+	var errs []error
+
+	if c.JWT.Secret == "" {
+		errs = append(errs, errors.New("jwt.secret (JWT_SECRET) is required"))
+	} else if c.Environment == "production" && len(c.JWT.Secret) < minProductionSecretLen {
+		errs = append(errs, fmt.Errorf("jwt.secret must be at least %d characters in production", minProductionSecretLen))
+	}
+	if c.JWT.Expire <= 0 {
+		errs = append(errs, errors.New("jwt.expire must be positive"))
+	}
+	if c.JWT.RefreshExpire <= 0 {
+		errs = append(errs, errors.New("jwt.refresh_expire (days) must be positive"))
+	}
+	if c.Database.Host == "" || c.Database.Name == "" || c.Database.User == "" {
+		errs = append(errs, errors.New("database.host, database.name and database.user are required"))
+	}
+	if c.Http.Port <= 0 {
+		errs = append(errs, errors.New("http.port must be positive"))
+	}
+
+	return errors.Join(errs...)
 }

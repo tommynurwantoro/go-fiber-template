@@ -1,11 +1,11 @@
 package service
 
 import (
+	mockRepository "app/internal/adapter/database/repository/mocks"
 	"app/internal/application/model"
 	"app/internal/domain"
 	"app/internal/domain/myerrors"
 	"app/internal/pkg/crypto"
-	mockRepository "app/internal/adapter/database/repository/mocks"
 	mockValidator "app/internal/pkg/validator/mocks"
 	"context"
 	"errors"
@@ -19,14 +19,14 @@ import (
 
 type userServiceTestSuite struct {
 	suite.Suite
-	mockCtrl        *gomock.Controller
-	mockUserRepo    *mockRepository.MockUserRepository
-	mockValidator   *mockValidator.MockValidator
-	userService     *UserServiceImpl
-	ctx             context.Context
-	testUUID        uuid.UUID
-	testUUID2       uuid.UUID
-	hashedPass      string
+	mockCtrl      *gomock.Controller
+	mockUserRepo  *mockRepository.MockUserRepository
+	mockValidator *mockValidator.MockValidator
+	userService   *UserServiceImpl
+	ctx           context.Context
+	testUUID      uuid.UUID
+	testUUID2     uuid.UUID
+	hashedPass    string
 }
 
 func TestUserService(t *testing.T) {
@@ -166,7 +166,7 @@ func (s *userServiceTestSuite) TestGetUsers_ValidationError() {
 	result, total, err := s.userService.GetUsers(s.ctx, req)
 
 	s.Error(err)
-	s.Equal(myerrors.ErrInvalidRequest, err)
+	s.ErrorIs(err, validationErr)
 	s.Nil(result)
 	s.Equal(int64(0), total)
 }
@@ -335,7 +335,7 @@ func (s *userServiceTestSuite) TestCreateUser_ValidationError() {
 	result, err := s.userService.CreateUser(s.ctx, req)
 
 	s.Error(err)
-	s.Equal(myerrors.ErrInvalidRequest, err)
+	s.ErrorIs(err, validationErr)
 	s.Nil(result)
 }
 
@@ -525,7 +525,7 @@ func (s *userServiceTestSuite) TestUpdateUser_ValidationError() {
 	result, err := s.userService.UpdateUser(s.ctx, req)
 
 	s.Error(err)
-	s.Equal(myerrors.ErrInvalidRequest, err)
+	s.ErrorIs(err, validationErr)
 	s.Nil(result)
 }
 
@@ -669,7 +669,7 @@ func (s *userServiceTestSuite) TestUpdatePassOrVerify_ValidationError() {
 	err := s.userService.UpdatePassOrVerify(s.ctx, req, s.testUUID.String())
 
 	s.Error(err)
-	s.Equal(myerrors.ErrInvalidRequest, err)
+	s.ErrorIs(err, validationErr)
 }
 
 func (s *userServiceTestSuite) TestUpdatePassOrVerify_EmptyFields() {
@@ -799,17 +799,6 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_Success_ExistingUser() {
 		UpdatedAt:     time.Now().Add(-24 * time.Hour),
 	}
 
-	updatedUser := &domain.User{
-		ID:            s.testUUID,
-		Name:          "Existing User",
-		Email:         "existing@example.com",
-		Password:      s.hashedPass,
-		Role:          "user",
-		VerifiedEmail: true,
-		CreatedAt:     existingUser.CreatedAt,
-		UpdatedAt:     time.Now(),
-	}
-
 	s.mockValidator.EXPECT().
 		Validate(s.ctx, req).
 		Return(nil)
@@ -819,17 +808,32 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_Success_ExistingUser() {
 		Return(existingUser, nil)
 
 	s.mockUserRepo.EXPECT().
-		Update(s.ctx, gomock.Any()).
-		DoAndReturn(func(_ context.Context, user *domain.User) (*domain.User, error) {
-			s.True(user.VerifiedEmail)
-			return updatedUser, nil
-		})
+		UpdatePassOrVerify(s.ctx, &domain.User{VerifiedEmail: true}, s.testUUID.String()).
+		Return(nil)
 
 	result, err := s.userService.CreateGoogleUser(s.ctx, req)
 
 	s.NoError(err)
 	s.Equal(existingUser.Email, result.Email)
+	s.Equal("Existing User", result.Name, "Google profile must not overwrite local fields")
 	s.True(result.VerifiedEmail)
+}
+
+// Regression: an unverified Google email used to be linked to an existing account
+// with the same address, which allowed account takeover.
+func (s *userServiceTestSuite) TestCreateGoogleUser_UnverifiedEmailRejected() {
+	req := &model.CreateGoogleUserRequest{
+		Name:          "Attacker",
+		Email:         "victim@example.com",
+		VerifiedEmail: false,
+	}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+
+	result, err := s.userService.CreateGoogleUser(s.ctx, req)
+
+	s.ErrorIs(err, myerrors.ErrProviderEmailNotVerified)
+	s.Nil(result)
 }
 
 func (s *userServiceTestSuite) TestCreateGoogleUser_ValidationError() {
@@ -847,7 +851,7 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_ValidationError() {
 	result, err := s.userService.CreateGoogleUser(s.ctx, req)
 
 	s.Error(err)
-	s.Equal(myerrors.ErrInvalidRequest, err)
+	s.ErrorIs(err, validationErr)
 	s.Nil(result)
 }
 
@@ -924,12 +928,11 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_UpdateError() {
 		Return(existingUser, nil)
 
 	s.mockUserRepo.EXPECT().
-		Update(s.ctx, gomock.Any()).
-		Return(nil, myerrors.ErrUpdateUserFailed)
+		UpdatePassOrVerify(s.ctx, gomock.Any(), s.testUUID.String()).
+		Return(myerrors.ErrUpdatePassOrVerifyFailed)
 
 	result, err := s.userService.CreateGoogleUser(s.ctx, req)
 
-	s.Error(err)
-	s.Equal(myerrors.ErrUpdateUserFailed, err)
+	s.ErrorIs(err, myerrors.ErrUpdatePassOrVerifyFailed)
 	s.Nil(result)
 }

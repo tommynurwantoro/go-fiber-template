@@ -18,11 +18,11 @@ import (
 
 type userRepositoryTestSuite struct {
 	suite.Suite
-	ctx       context.Context
-	mockCtrl  *gomock.Controller
-	mockDB    *mocks.MockDatabaseAdapter
-	gormDB    *gorm.DB
-	repo      *UserRepositoryImpl
+	ctx      context.Context
+	mockCtrl *gomock.Controller
+	mockDB   *mocks.MockDatabaseAdapter
+	gormDB   *gorm.DB
+	repo     *UserRepositoryImpl
 }
 
 func TestUserRepositoryTestSuite(t *testing.T) {
@@ -207,15 +207,51 @@ func (s *userRepositoryTestSuite) TestUpdate_DuplicateEmail() {
 
 	created1.Email = "bob@example.com"
 	updated, err := s.repo.Update(s.ctx, created1)
-	s.Error(err)
 	s.Nil(updated)
-	// Update fails on duplicate email: may return ErrEmailAlreadyInUse, ErrUpdateUserFailed,
-	// or ErrUserNotFound (when RowsAffected=0 is checked before Error)
-	s.True(
-		errors.Is(err, myerrors.ErrEmailAlreadyInUse) ||
-			errors.Is(err, myerrors.ErrUpdateUserFailed) ||
-			errors.Is(err, myerrors.ErrUserNotFound),
-		"expected update to fail, got: %v", err)
+	// Regression: RowsAffected used to be checked before Error, turning this into ErrUserNotFound.
+	s.ErrorIs(err, myerrors.ErrEmailAlreadyInUse)
+}
+
+func (s *userRepositoryTestSuite) TestUpdate_ZeroIDIsNotFound() {
+	_, err := s.repo.Create(s.ctx, s.makeUser("Alice", "alice@example.com", "pass1", "user"))
+	s.Require().NoError(err)
+
+	updated, err := s.repo.Update(s.ctx, &domain.User{Name: "nobody"})
+	s.Nil(updated)
+	s.ErrorIs(err, myerrors.ErrUserNotFound)
+}
+
+func (s *userRepositoryTestSuite) TestUpdate_ReturnsFullRecord() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Alice", "alice@example.com", "pass1", "admin"))
+	s.Require().NoError(err)
+
+	// Partial update: only Name is set.
+	updated, err := s.repo.Update(s.ctx, &domain.User{ID: created.ID, Name: "Alice B"})
+	s.Require().NoError(err)
+	s.Equal("Alice B", updated.Name)
+	s.Equal("alice@example.com", updated.Email)
+	s.Equal("admin", updated.Role)
+}
+
+func (s *userRepositoryTestSuite) TestGetAll_PaginatesAndCountsAll() {
+	for i := range 25 {
+		_, err := s.repo.Create(s.ctx, s.makeUser("U", fmt.Sprintf("u%02d@example.com", i), "p", "user"))
+		s.Require().NoError(err)
+	}
+
+	page, total, err := s.repo.GetAll(s.ctx, 10, 20, "")
+	s.Require().NoError(err)
+	s.Equal(int64(25), total)
+	s.Len(page, 5)
+}
+
+// Regression: limit=-1 used to return every row.
+func (s *userRepositoryTestSuite) TestGetAll_RejectsUnboundedPaging() {
+	for _, tc := range []struct{ limit, offset int }{{-1, 0}, {0, 0}, {10, -1}} {
+		users, _, err := s.repo.GetAll(s.ctx, tc.limit, tc.offset, "")
+		s.ErrorIs(err, myerrors.ErrInvalidRequest)
+		s.Nil(users)
+	}
 }
 
 func (s *userRepositoryTestSuite) TestUpdatePassOrVerify_Success() {

@@ -33,7 +33,7 @@ func (g *Gorm) Startup() error {
 	)
 
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger:                 logger.Default.LogMode(logger.Info),
+		Logger:                 logger.Default.LogMode(gormLogLevel(g.Conf.Database.LogLevel)),
 		SkipDefaultTransaction: true,
 		PrepareStmt:            true,
 		TranslateError:         true,
@@ -57,6 +57,19 @@ func (g *Gorm) Startup() error {
 	g.DB = db
 
 	return nil
+}
+
+func gormLogLevel(level string) logger.LogLevel {
+	switch level {
+	case "silent":
+		return logger.Silent
+	case "error":
+		return logger.Error
+	case "info":
+		return logger.Info
+	default:
+		return logger.Warn
+	}
 }
 
 func (g *Gorm) Shutdown() error {

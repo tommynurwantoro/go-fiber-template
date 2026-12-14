@@ -8,6 +8,7 @@ import (
 	"app/internal/pkg/validator"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/tommynurwantoro/golog"
 )
 
 func ErrorHandler(codeMap map[error]formatter.Status, statusMap map[error]int) fiber.ErrorHandler {
@@ -38,6 +39,13 @@ func ErrorHandler(codeMap map[error]formatter.Status, statusMap map[error]int) f
 		traceID, ok := c.Locals("traceId").(string)
 		if !ok {
 			traceID = ""
+		}
+
+		// Unexpected errors can carry driver, network or library details: log them,
+		// return a generic message. Mapped domain errors are safe to show.
+		if httpStatus >= fiber.StatusInternalServerError && code == formatter.InternalServerError {
+			golog.Error("Unhandled error", err)
+			message = "Internal server error"
 		}
 
 		if len(errList) > 0 {
@@ -75,6 +83,10 @@ func getcode(err error, codeMap map[error]formatter.Status) formatter.Status {
 		if errors.Is(err, key) {
 			return val
 		}
+	}
+	var fiberErr *fiber.Error
+	if errors.As(err, &fiberErr) {
+		return formatter.StatusFromHTTP(fiberErr.Code)
 	}
 
 	return formatter.InternalServerError

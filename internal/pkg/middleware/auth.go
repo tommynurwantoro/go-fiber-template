@@ -7,10 +7,9 @@ import (
 	"app/internal/domain/myerrors"
 	"app/internal/pkg/token"
 	"errors"
+	"strings"
 
-	jwtware "github.com/gofiber/contrib/jwt"
 	"github.com/gofiber/fiber/v2"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/tommynurwantoro/golog"
 )
 
@@ -23,41 +22,50 @@ type AuthImpl struct {
 	UserService service.UserService `inject:"userService"`
 }
 
+// JWTAuth requires a valid access token and stores the *domain.User in c.Locals("user").
+// With requiredRights, the user's role must hold all of them, unless the route's
+// :userId param is the caller's own ID (users may act on their own record).
 func (a *AuthImpl) JWTAuth(requiredRights ...string) fiber.Handler {
-	return jwtware.New(jwtware.Config{
-		SigningKey: jwtware.SigningKey{Key: []byte(a.Conf.JWT.Secret)},
-		ErrorHandler: func(_ *fiber.Ctx, err error) error {
-			golog.Error("Error verifying token", err)
+	return func(c *fiber.Ctx) error {
+		rawToken, ok := bearerToken(c.Get(fiber.HeaderAuthorization))
+		if !ok {
 			return myerrors.ErrInvalidToken
-		},
-		SuccessHandler: func(c *fiber.Ctx) error {
-			user, ok := c.Locals("user").(*jwt.Token)
-			if !ok {
+		}
+
+		userID, err := token.VerifyToken(rawToken, a.Conf.JWT.Secret, domain.TokenTypeAccess.String())
+		if err != nil {
+			return myerrors.ErrInvalidToken
+		}
+
+		user, err := a.UserService.GetUserByID(c.UserContext(), userID)
+		if err != nil {
+			if errors.Is(err, myerrors.ErrUserNotFound) {
+				// Token is valid but the account was deleted.
 				return myerrors.ErrInvalidToken
 			}
-			userID, err := token.VerifyToken(user.Raw, a.Conf.JWT.Secret, domain.TokenTypeAccess.String())
-			if err != nil {
-				return myerrors.ErrInvalidToken
-			}
+			golog.Error("Error getting user by id", err)
+			return myerrors.ErrGetUserFailed
+		}
 
-			_user, err := a.UserService.GetUserByID(c.Context(), userID)
-			if err != nil && !errors.Is(err, myerrors.ErrUserNotFound) {
-				golog.Error("Error getting user by id", err)
-				return myerrors.ErrGetUserFailed
-			}
+		c.Locals("user", user)
 
-			c.Locals("user", _user)
+		if len(requiredRights) > 0 &&
+			!hasAllRights(config.RoleRights[user.Role], requiredRights) &&
+			c.Params("userId") != userID {
+			return fiber.NewError(fiber.StatusForbidden, "you don't have permission to access this resource")
+		}
 
-			if len(requiredRights) > 0 {
-				userRights, hasRight := config.RoleRights[_user.Role]
-				if (!hasRight || !hasAllRights(userRights, requiredRights)) && c.Params("userId") != userID {
-					return fiber.NewError(fiber.StatusForbidden, "you don't have permission to access this resource")
-				}
-			}
+		return c.Next()
+	}
+}
 
-			return c.Next()
-		},
-	})
+func bearerToken(header string) (string, bool) {
+	const prefix = "bearer "
+	if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
+		return "", false
+	}
+	tok := strings.TrimSpace(header[len(prefix):])
+	return tok, tok != ""
 }
 
 func hasAllRights(userRights, requiredRights []string) bool {

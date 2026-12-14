@@ -15,7 +15,7 @@ services:
       timeout: 20s
       retries: 10
     ports:
-      - ${DATABASE_PORT}:5432
+      - ${DATABASE_PORT:-5432}:5432
     environment:
       - POSTGRES_USER=${DATABASE_USER}
       - POSTGRES_PASSWORD=${DATABASE_PASSWORD}
@@ -30,12 +30,10 @@ services:
     build: .
     image: go-app
     ports:
-      - ${APP_PORT}:8888
+      - ${APP_HOST_PORT:-8888}:8888
     depends_on:
       postgresdb:
         condition: service_healthy
-    volumes:
-      - .:/usr/src/go-app
     restart: on-failure
     env_file:
       - .env

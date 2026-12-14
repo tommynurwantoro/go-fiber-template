@@ -22,7 +22,7 @@ jobs:
         run: go mod tidy
 
       - name: Install mockgen
-        run: go install go.uber.org/mock/mockgen@latest
+        run: go install go.uber.org/mock/mockgen@v0.6.0
 
       - name: Generate Mocks
         run: go generate ./...

@@ -39,7 +39,11 @@ func validateStrongPassword(fl validator.FieldLevel) bool {
 }
 
 func validateStrongPasswordMessage(ut ut.Translator) error {
-	return ut.Add(StrongPassword, "password at least contains one letter, one special character", true)
+	return ut.Add(
+		StrongPassword,
+		"{0} must contain at least one uppercase letter, one lowercase letter and one special character",
+		true,
+	)
 }
 
 func validateStrongPasswordField(ut ut.Translator, fe validator.FieldError) string {
