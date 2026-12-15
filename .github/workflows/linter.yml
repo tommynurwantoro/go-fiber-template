@@ -13,18 +13,13 @@ jobs:
       - name: Fetch Repository
         uses: actions/checkout@v4
 
-      # Pin Go to go.mod. Without this the job uses the runner's preinstalled Go,
-      # and when that is newer than the Go golangci-lint was built with, typecheck
-      # fails with "export data version N is greater than maximum supported".
-      - name: Install Go
-        uses: actions/setup-go@v4
-        with:
-          go-version-file: go.mod
-          cache: false
-
       - name: Run Golint
         uses: reviewdog/action-golangci-lint@v2
         with:
+          # The action installs its own Go, the latest stable unless told otherwise.
+          # Pin it to go.mod: a Go newer than the one golangci-lint was built with
+          # fails typecheck with "export data version N is greater than maximum supported".
+          go_version_file: go.mod
           golangci_lint_version: v2.10.1
           golangci_lint_flags: "--config=.golangci.yml --tests=false"
           cache: false
