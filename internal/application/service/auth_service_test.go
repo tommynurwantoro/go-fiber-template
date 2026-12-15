@@ -377,6 +377,24 @@ func (s *authServiceTestSuite) TestRefreshAuth_Success() {
 	s.Equal(newAccessToken, result)
 }
 
+// Regression: revoking refresh sessions relied only on deleting stored tokens, so a
+// failed delete after a reset or takeover left the old refresh token working.
+func (s *authServiceTestSuite) TestRefreshAuth_RejectsTokenFromAnOlderTokenVersion() {
+	req := &model.RefreshTokenRequest{RefreshToken: "pre-reset-refresh-token"}
+	testToken := s.createTestToken(domain.TokenTypeRefresh) // Version 0
+	testUser := s.createTestUser()
+	testUser.TokenVersion = 1
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockTokenSvc.EXPECT().GetTokenByRefreshToken(s.ctx, req.RefreshToken).Return(testToken, nil)
+	s.mockUserSvc.EXPECT().GetUserByID(s.ctx, testToken.UserID.String()).Return(testUser, nil)
+
+	result, err := s.authService.RefreshAuth(s.ctx, req)
+
+	s.ErrorIs(err, myerrors.ErrInvalidToken)
+	s.Nil(result)
+}
+
 func (s *authServiceTestSuite) TestRefreshAuth_ValidationError() {
 	req := &model.RefreshTokenRequest{
 		RefreshToken: "",

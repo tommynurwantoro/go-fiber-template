@@ -107,6 +107,8 @@ func (r *UserRepositoryImpl) Update(ctx context.Context, user *domain.User) (*do
 	}
 	if user.Password != "" {
 		fields["password"] = user.Password
+		// A new password ends every session, as in UpdatePassOrVerify.
+		fields["token_version"] = gorm.Expr("token_version + 1")
 	}
 	if user.Email != "" {
 		fields["email"] = user.Email

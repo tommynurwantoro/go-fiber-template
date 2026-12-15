@@ -128,6 +128,15 @@ func (u *UserServiceImpl) UpdateUser(ctx context.Context, req *model.UpdateUserR
 		return nil, err
 	}
 
+	if req.Password != "" {
+		// The repository bumped token_version, which already rejects every access
+		// and refresh token. Deleting the stored tokens is cleanup, so a failure
+		// here does not undo a password change that has already been saved.
+		if errRevoke := u.TokenRepository.DeleteAll(ctx, userID.String()); errRevoke != nil {
+			golog.Error("Error deleting tokens after password change", errRevoke)
+		}
+	}
+
 	return updatedUser, nil
 }
 

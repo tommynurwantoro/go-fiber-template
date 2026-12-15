@@ -10,6 +10,7 @@ import (
 	"app/internal/application/service/mocks"
 	"app/internal/domain"
 	"app/internal/domain/myerrors"
+	"app/internal/pkg/validator"
 	"encoding/json"
 	"errors"
 	"io"
@@ -32,6 +33,18 @@ type handlerDeps struct {
 	users  *mocks.MockUserService
 	email  *emailMocks.MockEmailAdapter
 	google *oauthMocks.MockGoogleAdapter
+
+	// pending holds background work the handler scheduled; flush runs it.
+	pending []func()
+}
+
+func (d *handlerDeps) runBackground(task func()) { d.pending = append(d.pending, task) }
+
+func (d *handlerDeps) flush() {
+	for _, task := range d.pending {
+		task()
+	}
+	d.pending = nil
 }
 
 func newDeps(t *testing.T) *handlerDeps {
@@ -55,6 +68,8 @@ func newApp(d *handlerDeps, currentUser *domain.User) *fiber.App {
 		GoogleAdapter: d.google,
 		TokenService:  d.tokens,
 		UserService:   d.users,
+		Validator:     validator.NewGoValidator(),
+		background:    d.runBackground,
 	}
 	userH := &UserHandlerImpl{UserService: d.users, TokenService: d.tokens}
 
@@ -199,16 +214,46 @@ func TestForgotPassword_SameResponseForUnknownEmail(t *testing.T) {
 	known.email.EXPECT().SendResetPasswordEmail("a@example.com", "reset").Return(nil)
 	knownResp, knownBody := do(t, newApp(known, nil),
 		jsonReq(http.MethodPost, "/auth/forgot-password", `{"email":"a@example.com"}`))
+	known.flush()
 
 	unknown := newDeps(t) // no email may be sent
 	unknown.tokens.EXPECT().GenerateResetPasswordToken(gomock.Any(), gomock.Any()).
 		Return(nil, myerrors.ErrUserNotFound)
 	unknownResp, unknownBody := do(t, newApp(unknown, nil),
 		jsonReq(http.MethodPost, "/auth/forgot-password", `{"email":"nobody@example.com"}`))
+	unknown.flush()
 
 	assert.Equal(t, fiber.StatusOK, knownResp.StatusCode)
 	assert.Equal(t, knownResp.StatusCode, unknownResp.StatusCode)
 	assert.Equal(t, knownBody, unknownBody)
+}
+
+// Regression: the lookup and the SMTP send ran before the response, so registered
+// emails answered slower than unknown ones (and with a 500 when SMTP failed).
+func TestForgotPassword_RespondsBeforeLookingUpTheEmail(t *testing.T) {
+	d := newDeps(t) // no mock calls are expected until flush
+	resp, _ := do(t, newApp(d, nil),
+		jsonReq(http.MethodPost, "/auth/forgot-password", `{"email":"a@example.com"}`))
+	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
+	require.Len(t, d.pending, 1)
+
+	d.tokens.EXPECT().GenerateResetPasswordToken(gomock.Any(), &model.ForgotPasswordRequest{Email: "a@example.com"}).
+		Return(&domain.Token{Token: "reset"}, nil)
+	d.email.EXPECT().SendResetPasswordEmail("a@example.com", "reset").Return(errors.New("smtp down"))
+	d.flush() // a send failure is logged, never surfaced
+}
+
+func TestForgotPassword_InvalidEmailIsRejectedUpFront(t *testing.T) {
+	d := newDeps(t)
+	resp, _ := do(t, newApp(d, nil),
+		jsonReq(http.MethodPost, "/auth/forgot-password", `{"email":"not-an-email"}`))
+	assert.Equal(t, fiber.StatusBadRequest, resp.StatusCode)
+	assert.Empty(t, d.pending)
+}
+
+func TestRunInBackground_RecoversPanics(t *testing.T) {
+	h := &AuthHandlerImpl{background: func(task func()) { task() }}
+	assert.NotPanics(t, func() { h.runInBackground(func() { panic("boom") }) })
 }
 
 // ==================== Send verification email ====================

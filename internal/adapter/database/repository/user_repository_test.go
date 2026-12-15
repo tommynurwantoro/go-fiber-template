@@ -364,6 +364,20 @@ func (s *userRepositoryTestSuite) TestUpdatePassOrVerify_PasswordBumpsTokenVersi
 	s.ErrorIs(s.repo.UpdatePassOrVerify(s.ctx, &domain.User{}, created.ID.String()), myerrors.ErrInvalidRequest)
 }
 
+// Regression: a password set through PATCH /v1/users/:id left every session alive.
+func (s *userRepositoryTestSuite) TestUpdate_PasswordBumpsTokenVersion() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Alice", "alice@example.com", "pass1", "user"))
+	s.Require().NoError(err)
+
+	_, err = s.repo.Update(s.ctx, &domain.User{ID: created.ID, Name: "Alice B"})
+	s.Require().NoError(err)
+	s.Equal(0, s.tokenVersion(created.ID), "a name change keeps sessions")
+
+	updated, err := s.repo.Update(s.ctx, &domain.User{ID: created.ID, Password: "new-hash"})
+	s.Require().NoError(err)
+	s.Equal(1, updated.TokenVersion, "a new password ends sessions")
+}
+
 func (s *userRepositoryTestSuite) TestMarkEmailVerified_OnlyForBoundEmail() {
 	created, err := s.repo.Create(s.ctx, s.makeUser("Alice", "alice@example.com", "pass1", "user"))
 	s.Require().NoError(err)

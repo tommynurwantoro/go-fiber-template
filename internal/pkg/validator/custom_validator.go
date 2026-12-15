@@ -9,11 +9,36 @@ import (
 
 const (
 	StrongPassword string = "strong-password"
+	// BcryptMax limits a password to the 72 bytes bcrypt accepts. Use it on every
+	// password that gets hashed: `max` counts characters, so a password of 30
+	// emoji passes max=72 and then fails to hash.
+	BcryptMax string = "bcrypt-max"
+
+	bcryptMaxBytes = 72
 )
 
 func RegisterCustomValidator(validate *validator.Validate, trans ut.Translator) {
 	_ = validate.RegisterValidation(StrongPassword, validateStrongPassword)
 	_ = validate.RegisterTranslation(StrongPassword, trans, validateStrongPasswordMessage, validateStrongPasswordField)
+	_ = validate.RegisterValidation(BcryptMax, validateBcryptMax)
+	_ = validate.RegisterTranslation(BcryptMax, trans, validateBcryptMaxMessage, validateBcryptMaxField)
+}
+
+func validateBcryptMax(fl validator.FieldLevel) bool {
+	return len(fl.Field().String()) <= bcryptMaxBytes
+}
+
+func validateBcryptMaxMessage(ut ut.Translator) error {
+	return ut.Add(
+		BcryptMax,
+		"{0} must be at most 72 bytes (accented letters and emoji take 2 to 4 bytes each)",
+		true,
+	)
+}
+
+func validateBcryptMaxField(ut ut.Translator, fe validator.FieldError) string {
+	t, _ := ut.T(BcryptMax, fe.Field())
+	return t
 }
 
 func validateStrongPassword(fl validator.FieldLevel) bool {

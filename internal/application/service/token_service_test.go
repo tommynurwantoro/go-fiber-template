@@ -115,6 +115,18 @@ func (s *tokenServiceTestSuite) TestGetTokenByRefreshToken_LooksUpByHash() {
 	s.Equal(stored, got)
 }
 
+func (s *tokenServiceTestSuite) TestGetTokenByRefreshToken_ReturnsSignedVersion() {
+	raw, err := token.SignWith(s.testUUID.String(), domain.TokenTypeRefresh.String(),
+		time.Now().Add(time.Hour), s.testSecret, token.Extra{Version: 3})
+	s.Require().NoError(err)
+	s.mockTokenRepo.EXPECT().GetByTokenAndUserID(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&domain.Token{UserID: s.testUUID}, nil)
+
+	got, err := s.tokenService.GetTokenByRefreshToken(s.ctx, raw)
+	s.Require().NoError(err)
+	s.Equal(3, got.Version)
+}
+
 func (s *tokenServiceTestSuite) TestGetTokenByRefreshToken_RevokedIsUnauthorized() {
 	raw := s.sign(domain.TokenTypeRefresh, time.Now().Add(time.Hour))
 	s.mockTokenRepo.EXPECT().GetByTokenAndUserID(gomock.Any(), gomock.Any(), gomock.Any()).
@@ -205,9 +217,10 @@ func (s *tokenServiceTestSuite) TestGenerateAuthTokens_StoresHashReturnsRaw() {
 	s.Equal(s.testUUID.String(), accessClaims.Subject)
 	s.Equal(4, accessClaims.Version, "access token carries the user's token version")
 
-	userID, err := token.VerifyToken(refresh.Token, s.testSecret, domain.TokenTypeRefresh.String())
-	s.NoError(err)
-	s.Equal(s.testUUID.String(), userID)
+	refreshClaims, err := token.Parse(refresh.Token, s.testSecret, domain.TokenTypeRefresh.String())
+	s.Require().NoError(err)
+	s.Equal(s.testUUID.String(), refreshClaims.Subject)
+	s.Equal(4, refreshClaims.Version, "refresh token carries the user's token version")
 
 	s.Equal(crypto.HashToken(refresh.Token), stored.Token, "only the hash is persisted")
 	s.NotEqual(refresh.Token, stored.Token)

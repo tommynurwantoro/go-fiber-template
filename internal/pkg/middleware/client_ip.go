@@ -17,14 +17,26 @@ import (
 // (X-Forwarded-For style, each proxy appending the address it saw) and the result
 // is the right-most hop that is not a trusted proxy: the first address that one of
 // your proxies recorded rather than the client.
+//
+// Repeated header lines are read in order as one list. Some proxies (HAProxy's
+// `option forwardfor`) add a new line instead of extending the client's, and
+// c.Get returns only the first line, which the client wrote.
 func ClientIP(proxyHeader string, trusted []netip.Prefix) func(*fiber.Ctx) string {
 	return func(c *fiber.Ctx) string {
 		header := ""
 		if proxyHeader != "" {
-			header = c.Get(proxyHeader)
+			header = joinHeaderLines(c.Request().Header.PeekAll(proxyHeader))
 		}
 		return resolveClientIP(c.Context().RemoteIP(), header, trusted)
 	}
+}
+
+func joinHeaderLines(lines [][]byte) string {
+	parts := make([]string, 0, len(lines))
+	for _, line := range lines {
+		parts = append(parts, string(line))
+	}
+	return strings.Join(parts, ",")
 }
 
 func resolveClientIP(peer net.IP, header string, trusted []netip.Prefix) string {

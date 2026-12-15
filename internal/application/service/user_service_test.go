@@ -475,11 +475,28 @@ func (s *userServiceTestSuite) TestUpdateUser_Success_WithPassword() {
 			s.NotEqual("newpassword123", user.Password)
 			return updatedUser, nil
 		})
+	// A password change ends every session.
+	s.mockTokenRepo.EXPECT().DeleteAll(s.ctx, s.testUUID.String()).Return(nil)
 
 	result, err := s.userService.UpdateUser(s.ctx, req)
 
 	s.NoError(err)
 	s.Equal("Updated Name", result.Name)
+}
+
+// The password is already saved and token_version bumped, so a failed cleanup
+// must not turn the change into an error.
+func (s *userServiceTestSuite) TestUpdateUser_WithPassword_TokenCleanupFailureIsNotFatal() {
+	req := &model.UpdateUserRequest{UserID: s.testUUID.String(), Password: "newpassword123"}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().Update(s.ctx, gomock.Any()).Return(&domain.User{ID: s.testUUID}, nil)
+	s.mockTokenRepo.EXPECT().DeleteAll(s.ctx, s.testUUID.String()).Return(myerrors.ErrDeleteAllTokenFailed)
+
+	result, err := s.userService.UpdateUser(s.ctx, req)
+
+	s.NoError(err)
+	s.Equal(s.testUUID, result.ID)
 }
 
 func (s *userServiceTestSuite) TestUpdateUser_Success_AllFields() {
@@ -506,6 +523,7 @@ func (s *userServiceTestSuite) TestUpdateUser_Success_AllFields() {
 	s.mockUserRepo.EXPECT().
 		Update(s.ctx, gomock.Any()).
 		Return(updatedUser, nil)
+	s.mockTokenRepo.EXPECT().DeleteAll(s.ctx, s.testUUID.String()).Return(nil)
 
 	result, err := s.userService.UpdateUser(s.ctx, req)
 

@@ -9,10 +9,14 @@ import (
 	"app/internal/domain"
 	"app/internal/domain/myerrors"
 	"app/internal/pkg/formatter"
+	"app/internal/pkg/validator"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/tommynurwantoro/golog"
@@ -21,6 +25,8 @@ import (
 const (
 	oauthStateCookie = "oauth_state"
 	oauthStateMaxAge = 300 // seconds the user has to finish the Google consent screen
+
+	backgroundTaskTimeout = time.Minute
 )
 
 func randomState() (string, error) {
@@ -51,6 +57,10 @@ type AuthHandlerImpl struct {
 	GoogleAdapter oauth.GoogleAdapter  `inject:"oauth"`
 	TokenService  service.TokenService `inject:"tokenService"`
 	UserService   service.UserService  `inject:"userService"`
+	Validator     validator.Validator  `inject:"validator"`
+
+	// background runs work after the response; nil means a new goroutine.
+	background func(task func())
 }
 
 // @Tags         Auth
@@ -211,25 +221,54 @@ func (a *AuthHandlerImpl) ForgotPassword(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "Invalid request body")
 	}
 
-	// Same response for registered and unknown emails, so this endpoint cannot be
-	// used to discover accounts.
-	resp := formatter.NewSuccessResponse(
-		formatter.Success, "If the email is registered, a reset password link has been sent", nil,
-	)
-
-	resetPasswordToken, err := a.TokenService.GenerateResetPasswordToken(c.UserContext(), req)
-	if err != nil {
-		if errors.Is(err, myerrors.ErrUserNotFound) {
-			return c.Status(fiber.StatusOK).JSON(resp)
-		}
+	ctx := c.UserContext()
+	if err := a.Validator.Validate(ctx, req); err != nil {
 		return err
 	}
 
-	if sendErr := a.EmailAdapter.SendResetPasswordEmail(req.Email, resetPasswordToken.Token); sendErr != nil {
-		return sendErr
-	}
+	// The lookup, token and email happen after the response, so registered and
+	// unknown emails get the same response in the same time, and an SMTP failure
+	// cannot show up as a 500. Without this the endpoint reveals accounts.
+	email := req.Email
+	a.runInBackground(func() {
+		bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backgroundTaskTimeout)
+		defer cancel()
 
-	return c.Status(fiber.StatusOK).JSON(resp)
+		resetPasswordToken, err := a.TokenService.GenerateResetPasswordToken(
+			bgCtx, &model.ForgotPasswordRequest{Email: email},
+		)
+		if err != nil {
+			if !errors.Is(err, myerrors.ErrUserNotFound) {
+				golog.Error("Error generating reset password token", err)
+			}
+			return
+		}
+		if sendErr := a.EmailAdapter.SendResetPasswordEmail(email, resetPasswordToken.Token); sendErr != nil {
+			golog.Error("Error sending reset password email", sendErr)
+		}
+	})
+
+	return c.Status(fiber.StatusOK).JSON(formatter.NewSuccessResponse(
+		formatter.Success, "If the email is registered, a reset password link has been sent", nil,
+	))
+}
+
+// runInBackground runs task after the response is sent. Tests replace a.background
+// to run it inline. A panic is logged rather than crashing the process, since the
+// recover middleware only covers the request goroutine.
+func (a *AuthHandlerImpl) runInBackground(task func()) {
+	run := a.background
+	if run == nil {
+		run = func(f func()) { go f() }
+	}
+	run(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				golog.Error("Panic in background task", fmt.Errorf("%v", r))
+			}
+		}()
+		task()
+	})
 }
 
 // @Tags         Auth

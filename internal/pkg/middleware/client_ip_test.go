@@ -3,6 +3,7 @@ package middleware
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +50,25 @@ func TestResolveClientIP(t *testing.T) {
 			assert.Equal(t, tc.want, resolveClientIP(tc.peer, tc.header, trusted))
 		})
 	}
+}
+
+// Regression: only the first header line was read. A proxy that adds its own line
+// (HAProxy `option forwardfor`) left the client's spoofed line as the whole list.
+func TestClientIP_ReadsEveryHeaderLine(t *testing.T) {
+	key := ClientIP(fiber.HeaderXForwardedFor, prefixes(t, "0.0.0.0/32"))
+	app := fiber.New()
+	app.Get("/", func(c *fiber.Ctx) error { return c.SendString(key(c)) })
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Add(fiber.HeaderXForwardedFor, "6.6.6.6")      // from the client
+	req.Header.Add(fiber.HeaderXForwardedFor, "198.51.100.4") // added by the proxy
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	assert.Equal(t, "198.51.100.4", string(body))
 }
 
 // Regression: with a proxy header configured, the limiter was keyed on c.IP(), the

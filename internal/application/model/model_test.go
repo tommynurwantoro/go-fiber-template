@@ -5,6 +5,7 @@ import (
 	"app/internal/pkg/validator"
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -63,6 +64,27 @@ func TestStrongPassword_AppliedWherePasswordsAreSet(t *testing.T) {
 	// Login must not enforce the policy, or users with older passwords get locked out.
 	if err := v.Validate(ctx, &model.LoginRequest{Email: "a@b.co", Password: weak}); err != nil {
 		t.Errorf("login rejected a password on policy grounds: %v", err)
+	}
+}
+
+// bcrypt refuses passwords over 72 bytes. A password that passes validation and
+// then fails to hash is a 500, and on reset-password it also burns the token.
+func TestPasswordsThatGetHashed_FitBcrypt(t *testing.T) {
+	v := validator.NewGoValidator()
+	ctx := context.Background()
+
+	long := "Aa!" + strings.Repeat("ä", 35) // 38 characters, 73 bytes
+	cases := map[string]any{
+		"register":       &model.RegisterRequest{Name: "n", Email: "a@b.co", Password: long},
+		"create user":    &model.CreateUserRequest{Name: "n", Email: "a@b.co", Password: long, Role: "user"},
+		"reset password": &model.ResetPasswordRequest{Token: "t", Password: long},
+		"update user":    &model.UpdateUserRequest{UserID: "123e4567-e89b-12d3-a456-426614174000", Password: long},
+		"update pass":    &model.UpdatePassOrVerifyRequest{Password: long},
+	}
+	for name, dto := range cases {
+		if err := v.Validate(ctx, dto); err == nil {
+			t.Errorf("%s: %d-byte password accepted", name, len(long))
+		}
 	}
 }
 

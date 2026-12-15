@@ -9,7 +9,7 @@ type GetUserRequest struct {
 type CreateUserRequest struct {
 	Name     string `json:"name" validate:"required,max=50" example:"fake name"`
 	Email    string `json:"email" validate:"required,email,max=50" example:"fake@example.com"`
-	Password string `json:"password" validate:"required,min=8,max=72,strong-password" example:"Passw0rd!"`
+	Password string `json:"password" validate:"required,min=8,max=72,bcrypt-max,strong-password" example:"Passw0rd!"`
 	Role     string `json:"role" validate:"required,oneof=user admin,max=50" example:"user"`
 }
 
@@ -22,7 +22,7 @@ type CreateUserResponse struct {
 }
 
 type UpdatePassOrVerifyRequest struct {
-	Password      string `json:"password" validate:"omitempty,min=8,max=72,strong-password" example:"Passw0rd!"`
+	Password      string `json:"password" validate:"omitempty,min=8,max=72,bcrypt-max,strong-password" example:"Passw0rd!"`
 	VerifiedEmail bool   `json:"verified_email" validate:"omitempty,boolean" example:"false"`
 }
 
@@ -30,7 +30,7 @@ type UpdateUserRequest struct {
 	UserID   string `json:"-" validate:"required,uuid"`
 	Name     string `json:"name" validate:"omitempty,max=50" example:"fake name"`
 	Email    string `json:"email" validate:"omitempty,email,max=50" example:"fake@example.com"`
-	Password string `json:"password" validate:"omitempty,min=8,max=72,strong-password" example:"Passw0rd!"`
+	Password string `json:"password" validate:"omitempty,min=8,max=72,bcrypt-max,strong-password" example:"Passw0rd!"`
 }
 
 type UpdateUserResponse struct {

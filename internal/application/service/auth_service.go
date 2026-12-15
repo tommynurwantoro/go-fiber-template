@@ -63,7 +63,12 @@ func (s *AuthServiceImpl) Login(ctx context.Context, req *model.LoginRequest) (*
 	}
 
 	// Accounts created through Google have no password and cannot log in this way.
-	if user.Password == "" || !crypto.CheckPasswordHash(req.Password, user.Password) {
+	// Spend the bcrypt time anyway, so timing does not reveal Google-only accounts.
+	if user.Password == "" {
+		crypto.CompareDummyPassword(req.Password)
+		return nil, myerrors.ErrInvalidEmailOrPassword
+	}
+	if !crypto.CheckPasswordHash(req.Password, user.Password) {
 		return nil, myerrors.ErrInvalidEmailOrPassword
 	}
 
@@ -96,6 +101,12 @@ func (s *AuthServiceImpl) RefreshAuth(ctx context.Context, req *model.RefreshTok
 	user, err := s.UserService.GetUserByID(ctx, token.UserID.String())
 	if err != nil {
 		return nil, err
+	}
+
+	// Signed before a password reset or account takeover. Checked here, not only by
+	// deleting stored tokens, so a failed delete cannot leave the session alive.
+	if token.Version != user.TokenVersion {
+		return nil, myerrors.ErrInvalidToken
 	}
 
 	accessToken, err := s.TokenService.GenerateAccessToken(ctx, user)

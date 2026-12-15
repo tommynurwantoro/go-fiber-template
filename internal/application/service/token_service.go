@@ -21,12 +21,14 @@ import (
 type TokenService interface {
 	DeleteToken(ctx context.Context, tokenType domain.TokenType, userID string) error
 	DeleteAllToken(ctx context.Context, userID string) error
+	// GetTokenByRefreshToken returns the stored token with Version set from the signed
+	// token. Callers must reject it when Version differs from the user's TokenVersion.
 	GetTokenByRefreshToken(ctx context.Context, refreshToken string) (*domain.Token, error)
 	// ConsumeToken verifies a single-use token (reset password, verify email) and deletes it
 	// from storage in the same step, so it cannot be used twice. Returns its claims;
 	// Subject is the user ID.
 	ConsumeToken(ctx context.Context, rawToken string, tokenType domain.TokenType) (*token.Claims, error)
-	// GenerateAuthTokens and GenerateAccessToken embed user.TokenVersion in the access token.
+	// GenerateAuthTokens and GenerateAccessToken embed user.TokenVersion in the tokens.
 	GenerateAuthTokens(ctx context.Context, user *domain.User) (*domain.Token, *domain.Token, error)
 	GenerateAccessToken(ctx context.Context, user *domain.User) (*domain.Token, error)
 	GenerateResetPasswordToken(ctx context.Context, req *model.ForgotPasswordRequest) (*domain.Token, error)
@@ -50,12 +52,12 @@ func (s *TokenServiceImpl) DeleteAllToken(ctx context.Context, userID string) er
 }
 
 func (s *TokenServiceImpl) GetTokenByRefreshToken(ctx context.Context, refreshToken string) (*domain.Token, error) {
-	userID, err := token.VerifyToken(refreshToken, s.Conf.JWT.Secret, domain.TokenTypeRefresh.String())
+	claims, err := token.Parse(refreshToken, s.Conf.JWT.Secret, domain.TokenTypeRefresh.String())
 	if err != nil {
 		return nil, err
 	}
 
-	tokenDoc, err := s.TokenRepository.GetByTokenAndUserID(ctx, crypto.HashToken(refreshToken), userID)
+	tokenDoc, err := s.TokenRepository.GetByTokenAndUserID(ctx, crypto.HashToken(refreshToken), claims.Subject)
 	if err != nil {
 		if errors.Is(err, myerrors.ErrTokenNotFound) {
 			// Revoked (logout, new login, password reset) or never issued.
@@ -64,6 +66,7 @@ func (s *TokenServiceImpl) GetTokenByRefreshToken(ctx context.Context, refreshTo
 		return nil, err
 	}
 
+	tokenDoc.Version = claims.Version
 	return tokenDoc, nil
 }
 
@@ -98,7 +101,7 @@ func (s *TokenServiceImpl) GenerateAuthTokens(
 
 	refreshTokenExpires := time.Now().UTC().Add(time.Hour * 24 * time.Duration(s.Conf.JWT.RefreshExpire))
 	refreshTokenDomain, err := s.issueAndSave(
-		ctx, user.ID.String(), domain.TokenTypeRefresh, refreshTokenExpires, token.Extra{},
+		ctx, user.ID.String(), domain.TokenTypeRefresh, refreshTokenExpires, token.Extra{Version: user.TokenVersion},
 	)
 	if err != nil {
 		return nil, nil, err
