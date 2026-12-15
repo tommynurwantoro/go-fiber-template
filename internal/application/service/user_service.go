@@ -27,8 +27,9 @@ type UserService interface {
 }
 
 type UserServiceImpl struct {
-	UserRepository repository.UserRepository `inject:"userRepository"`
-	Validator      validator.Validator       `inject:"validator"`
+	UserRepository  repository.UserRepository  `inject:"userRepository"`
+	TokenRepository repository.TokenRepository `inject:"tokenRepository"`
+	Validator       validator.Validator        `inject:"validator"`
 }
 
 func (u *UserServiceImpl) GetUsers(ctx context.Context, req *model.GetUserRequest) ([]domain.User, int64, error) {
@@ -201,11 +202,18 @@ func (u *UserServiceImpl) CreateGoogleUser(
 	}
 
 	if !userFromDB.VerifiedEmail {
-		errVerify := u.UserRepository.UpdatePassOrVerify(ctx, &domain.User{VerifiedEmail: true}, userFromDB.ID.String())
-		if errVerify != nil {
-			return nil, errVerify
+		// Whoever registered this address never proved they own it, and Google just
+		// proved the caller does. Hand the account to the caller: clear the password
+		// and end every session, or a squatter who pre-registered it keeps access.
+		id := userFromDB.ID.String()
+		if errTakeOver := u.UserRepository.TakeOverUnverified(ctx, id); errTakeOver != nil {
+			return nil, errTakeOver
+		}
+		if errRevoke := u.TokenRepository.DeleteAll(ctx, id); errRevoke != nil {
+			return nil, errRevoke
 		}
 		userFromDB.VerifiedEmail = true
+		userFromDB.Password = ""
 	}
 
 	return userFromDB, nil

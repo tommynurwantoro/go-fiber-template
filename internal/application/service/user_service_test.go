@@ -21,6 +21,7 @@ type userServiceTestSuite struct {
 	suite.Suite
 	mockCtrl      *gomock.Controller
 	mockUserRepo  *mockRepository.MockUserRepository
+	mockTokenRepo *mockRepository.MockTokenRepository
 	mockValidator *mockValidator.MockValidator
 	userService   *UserServiceImpl
 	ctx           context.Context
@@ -36,11 +37,13 @@ func TestUserService(t *testing.T) {
 func (s *userServiceTestSuite) SetupTest() {
 	s.mockCtrl = gomock.NewController(s.T())
 	s.mockUserRepo = mockRepository.NewMockUserRepository(s.mockCtrl)
+	s.mockTokenRepo = mockRepository.NewMockTokenRepository(s.mockCtrl)
 	s.mockValidator = mockValidator.NewMockValidator(s.mockCtrl)
 
 	s.userService = &UserServiceImpl{
-		UserRepository: s.mockUserRepo,
-		Validator:      s.mockValidator,
+		UserRepository:  s.mockUserRepo,
+		TokenRepository: s.mockTokenRepo,
+		Validator:       s.mockValidator,
 	}
 
 	s.ctx = context.Background()
@@ -807,9 +810,10 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_Success_ExistingUser() {
 		GetByEmail(s.ctx, req.Email).
 		Return(existingUser, nil)
 
-	s.mockUserRepo.EXPECT().
-		UpdatePassOrVerify(s.ctx, &domain.User{VerifiedEmail: true}, s.testUUID.String()).
-		Return(nil)
+	gomock.InOrder(
+		s.mockUserRepo.EXPECT().TakeOverUnverified(s.ctx, s.testUUID.String()).Return(nil),
+		s.mockTokenRepo.EXPECT().DeleteAll(s.ctx, s.testUUID.String()).Return(nil),
+	)
 
 	result, err := s.userService.CreateGoogleUser(s.ctx, req)
 
@@ -817,6 +821,7 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_Success_ExistingUser() {
 	s.Equal(existingUser.Email, result.Email)
 	s.Equal("Existing User", result.Name, "Google profile must not overwrite local fields")
 	s.True(result.VerifiedEmail)
+	s.Empty(result.Password, "a password set before the email was proven must not survive")
 }
 
 // Regression: an unverified Google email used to be linked to an existing account
@@ -928,11 +933,40 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_UpdateError() {
 		Return(existingUser, nil)
 
 	s.mockUserRepo.EXPECT().
-		UpdatePassOrVerify(s.ctx, gomock.Any(), s.testUUID.String()).
+		TakeOverUnverified(s.ctx, s.testUUID.String()).
 		Return(myerrors.ErrUpdatePassOrVerifyFailed)
 
 	result, err := s.userService.CreateGoogleUser(s.ctx, req)
 
 	s.ErrorIs(err, myerrors.ErrUpdatePassOrVerifyFailed)
+	s.Nil(result)
+}
+
+func (s *userServiceTestSuite) TestCreateGoogleUser_VerifiedLocalAccountIsLinkedUntouched() {
+	req := &model.CreateGoogleUserRequest{Name: "G", Email: "owner@example.com", VerifiedEmail: true}
+	existing := &domain.User{ID: s.testUUID, Email: req.Email, Password: s.hashedPass, VerifiedEmail: true}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().GetByEmail(s.ctx, req.Email).Return(existing, nil)
+	// No takeover and no session revocation: the local owner already proved the address.
+
+	result, err := s.userService.CreateGoogleUser(s.ctx, req)
+
+	s.Require().NoError(err)
+	s.Equal(s.hashedPass, result.Password)
+}
+
+func (s *userServiceTestSuite) TestCreateGoogleUser_RevokeErrorFailsSignIn() {
+	req := &model.CreateGoogleUserRequest{Name: "G", Email: "owner@example.com", VerifiedEmail: true}
+	existing := &domain.User{ID: s.testUUID, Email: req.Email, Password: s.hashedPass}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().GetByEmail(s.ctx, req.Email).Return(existing, nil)
+	s.mockUserRepo.EXPECT().TakeOverUnverified(s.ctx, s.testUUID.String()).Return(nil)
+	s.mockTokenRepo.EXPECT().DeleteAll(s.ctx, s.testUUID.String()).Return(myerrors.ErrDeleteAllTokenFailed)
+
+	result, err := s.userService.CreateGoogleUser(s.ctx, req)
+
+	s.ErrorIs(err, myerrors.ErrDeleteAllTokenFailed)
 	s.Nil(result)
 }

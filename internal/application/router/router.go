@@ -24,14 +24,18 @@ func (r *Router) Startup() error {
 	healthCheck := r.App.Group("/health-check")
 	healthCheck.Get("/", r.HealthCheckHandler.Check)
 
-	auth := r.App.Group(rest.AuthRoutePrefix) // rate limited, see rest.Fiber.Startup
+	// Failed requests are rate limited for the whole group, see rest.Fiber.Startup.
+	// Endpoints that send email also share a stricter budget that counts every request.
+	emailLimit := middleware.EmailLimiterConfig()
+
+	auth := r.App.Group(rest.AuthRoutePrefix)
 	auth.Post("/register", r.AuthHandler.Register)
 	auth.Post("/login", r.AuthHandler.Login)
 	auth.Post("/logout", r.AuthHandler.Logout)
 	auth.Post("/refresh-tokens", r.AuthHandler.RefreshTokens)
-	auth.Post("/forgot-password", r.AuthHandler.ForgotPassword)
+	auth.Post("/forgot-password", emailLimit, r.AuthHandler.ForgotPassword)
 	auth.Post("/reset-password", r.AuthHandler.ResetPassword)
-	auth.Post("/send-verification-email", r.AuthMiddleware.JWTAuth(), r.AuthHandler.SendVerificationEmail)
+	auth.Post("/send-verification-email", emailLimit, r.AuthMiddleware.JWTAuth(), r.AuthHandler.SendVerificationEmail)
 	auth.Post("/verify-email", r.AuthHandler.VerifyEmail)
 	auth.Get("/google", r.AuthHandler.GoogleLogin)
 	auth.Get("/google-callback", r.AuthHandler.GoogleCallback)

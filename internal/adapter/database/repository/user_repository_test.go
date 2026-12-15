@@ -291,3 +291,48 @@ func (s *userRepositoryTestSuite) TestDelete_NotFound() {
 	s.Error(err)
 	s.True(errors.Is(err, myerrors.ErrUserNotFound))
 }
+
+// Regression: changing the email kept verified_email=true for an address nobody proved.
+func (s *userRepositoryTestSuite) TestUpdate_EmailChangeResetsVerification() {
+	user := s.makeUser("Alice", "alice@example.com", "pass1", "user")
+	user.VerifiedEmail = true
+	created, err := s.repo.Create(s.ctx, user)
+	s.Require().NoError(err)
+
+	sameEmail, err := s.repo.Update(s.ctx, &domain.User{ID: created.ID, Email: "alice@example.com", Name: "A"})
+	s.Require().NoError(err)
+	s.True(sameEmail.VerifiedEmail, "re-sending the same email keeps verification")
+
+	nameOnly, err := s.repo.Update(s.ctx, &domain.User{ID: created.ID, Name: "Al"})
+	s.Require().NoError(err)
+	s.True(nameOnly.VerifiedEmail)
+
+	changed, err := s.repo.Update(s.ctx, &domain.User{ID: created.ID, Email: "new@example.com"})
+	s.Require().NoError(err)
+	s.Equal("new@example.com", changed.Email)
+	s.False(changed.VerifiedEmail)
+}
+
+func (s *userRepositoryTestSuite) TestUpdate_NoFieldsIsInvalid() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Alice", "alice@example.com", "pass1", "user"))
+	s.Require().NoError(err)
+
+	_, err = s.repo.Update(s.ctx, &domain.User{ID: created.ID})
+	s.ErrorIs(err, myerrors.ErrInvalidRequest)
+}
+
+func (s *userRepositoryTestSuite) TestTakeOverUnverified() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Squatter", "victim@example.com", "attacker-pass", "user"))
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.repo.TakeOverUnverified(s.ctx, created.ID.String()))
+
+	got, err := s.repo.GetByID(s.ctx, created.ID.String())
+	s.Require().NoError(err)
+	s.True(got.VerifiedEmail)
+	s.Empty(got.Password)
+
+	// Already verified (or a concurrent verification won): nothing changes.
+	s.ErrorIs(s.repo.TakeOverUnverified(s.ctx, created.ID.String()), myerrors.ErrUserNotFound)
+	s.ErrorIs(s.repo.TakeOverUnverified(s.ctx, uuid.NewString()), myerrors.ErrUserNotFound)
+}

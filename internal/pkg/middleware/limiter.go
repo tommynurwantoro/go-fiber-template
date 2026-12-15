@@ -9,22 +9,37 @@ import (
 	"github.com/gofiber/fiber/v2/middleware/limiter"
 )
 
+// LimiterConfig throttles failed requests (bad passwords, invalid tokens) per IP.
 func LimiterConfig() fiber.Handler {
 	return limiter.New(limiter.Config{
-		Max:        20,
-		Expiration: 15 * time.Minute,
-		LimitReached: func(c *fiber.Ctx) error {
-			traceID, _ := c.Locals("traceId").(string)
-			return c.Status(fiber.StatusTooManyRequests).JSON(
-				formatter.NewErrorResponse(
-					formatter.TooManyRequest,
-					"Too many requests, please try again later",
-					traceID,
-				),
-			)
-		},
+		Max:                    20,
+		Expiration:             15 * time.Minute,
+		LimitReached:           tooManyRequests,
 		SkipSuccessfulRequests: true,
 	})
+}
+
+// EmailLimiterConfig throttles endpoints that send email, per IP. It counts every
+// request: these endpoints return 200 whether or not a mail went out, so
+// LimiterConfig would never count them. Create it once and share the handler
+// across routes so the budget is shared too.
+func EmailLimiterConfig() fiber.Handler {
+	return limiter.New(limiter.Config{
+		Max:          5,
+		Expiration:   15 * time.Minute,
+		LimitReached: tooManyRequests,
+	})
+}
+
+func tooManyRequests(c *fiber.Ctx) error {
+	traceID, _ := c.Locals("traceId").(string)
+	return c.Status(fiber.StatusTooManyRequests).JSON(
+		formatter.NewErrorResponse(
+			formatter.TooManyRequest,
+			"Too many requests, please try again later",
+			traceID,
+		),
+	)
 }
 
 // ResolveErrors runs the app's ErrorHandler as soon as a downstream handler

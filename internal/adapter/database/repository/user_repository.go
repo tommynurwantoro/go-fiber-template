@@ -101,8 +101,24 @@ func (r *UserRepositoryImpl) Update(ctx context.Context, user *domain.User) (*do
 		return nil, myerrors.ErrUserNotFound
 	}
 
-	// Updates with a struct only writes non-zero fields.
-	result := r.DB.GetDB().WithContext(ctx).Where("id = ?", user.ID).Updates(user)
+	fields := map[string]any{}
+	if user.Name != "" {
+		fields["name"] = user.Name
+	}
+	if user.Password != "" {
+		fields["password"] = user.Password
+	}
+	if user.Email != "" {
+		fields["email"] = user.Email
+		// A new address is unproven. SET expressions see the old row, so this only
+		// resets verification when the email actually changes.
+		fields["verified_email"] = gorm.Expr("CASE WHEN email = ? THEN verified_email ELSE ? END", user.Email, false)
+	}
+	if len(fields) == 0 {
+		return nil, myerrors.ErrInvalidRequest
+	}
+
+	result := r.DB.GetDB().WithContext(ctx).Model(&domain.User{}).Where("id = ?", user.ID).Updates(fields)
 	if result.Error != nil {
 		if errors.Is(result.Error, gorm.ErrDuplicatedKey) {
 			return nil, myerrors.ErrEmailAlreadyInUse
@@ -123,6 +139,23 @@ func (r *UserRepositoryImpl) UpdatePassOrVerify(ctx context.Context, user *domai
 	result := r.DB.GetDB().WithContext(ctx).Where("id = ?", id).Updates(user)
 	if result.Error != nil {
 		golog.Error("Error updating user password or verified email", result.Error)
+		return myerrors.ErrUpdatePassOrVerifyFailed
+	}
+
+	if result.RowsAffected == 0 {
+		return myerrors.ErrUserNotFound
+	}
+
+	return nil
+}
+
+func (r *UserRepositoryImpl) TakeOverUnverified(ctx context.Context, id string) error {
+	result := r.DB.GetDB().WithContext(ctx).
+		Model(&domain.User{}).
+		Where("id = ? AND verified_email = ?", id, false).
+		Updates(map[string]any{"password": "", "verified_email": true})
+	if result.Error != nil {
+		golog.Error("Error taking over unverified user", result.Error)
 		return myerrors.ErrUpdatePassOrVerifyFailed
 	}
 

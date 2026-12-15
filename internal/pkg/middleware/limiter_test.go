@@ -52,3 +52,22 @@ func TestLimiter_SkipsSuccessfulRequests(t *testing.T) {
 	}
 	assert.Equal(t, fiber.StatusUnauthorized, post(t, app, "/auth/login"))
 }
+
+// Regression: forgot-password always answers 200, so the failure-only /auth limiter
+// never counted it and one client could send unlimited reset emails.
+func TestEmailLimiter_CountsSuccessfulRequestsAcrossRoutes(t *testing.T) {
+	app := fiber.New()
+	emailLimit := EmailLimiterConfig()
+	ok := func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) }
+	app.Post("/auth/forgot-password", emailLimit, ok)
+	app.Post("/auth/send-verification-email", emailLimit, ok)
+
+	for i := range 3 {
+		require.Equal(t, fiber.StatusOK, post(t, app, "/auth/forgot-password"), "attempt %d", i+1)
+	}
+	for i := range 2 {
+		require.Equal(t, fiber.StatusOK, post(t, app, "/auth/send-verification-email"), "attempt %d", i+4)
+	}
+	assert.Equal(t, fiber.StatusTooManyRequests, post(t, app, "/auth/forgot-password"))
+	assert.Equal(t, fiber.StatusTooManyRequests, post(t, app, "/auth/send-verification-email"))
+}
