@@ -91,7 +91,7 @@ func (h *ProductHandlerImpl) Create(c *fiber.Ctx) error {
 - Set path-derived fields AFTER `BodyParser`, or the body can overwrite them.
 - Pagination: clamp `page >= 1`, `1 <= limit <= 100` before calling the service.
 
-**Validation tags:** built-in go-playground tags plus the custom `strong-password` only. `required` on a number rejects `0`; for fields where 0 is valid use `gte=0` (or a pointer with `required`). Any other unknown tag (for example `password`) panics at validation time. New custom tags go in `internal/pkg/validator/custom_validator.go` with a translation.
+**Validation tags:** built-in go-playground tags plus the custom `strong-password` and `bcrypt-max` only. Any password that gets hashed needs `bcrypt-max` (72 bytes): `max` counts characters, so a non-ASCII password can pass `max=72` and then fail bcrypt with a 500. `required` on a number rejects `0`; for fields where 0 is valid use `gte=0` (or a pointer with `required`). Any other unknown tag (for example `password`) panics at validation time. New custom tags go in `internal/pkg/validator/custom_validator.go` with a translation.
 
 **Authorization:** `JWTAuth("right")` checks role rights. Its self-access bypass only compares against a `:userId` path param, so it does nothing for other resources. Ownership ("users see only their own") belongs in the service: pass `user.ID` down and filter by `owner_id` in the repository.
 
@@ -105,7 +105,7 @@ Insufficient rights in `JWTAuth` return HTTP 403 with app code `APP07`.
 
 **Single-use tokens:** if the feature issues a one-time token (invite, magic link), store `crypto.HashToken(raw)`, never the raw JWT, and redeem it with an atomic delete like `TokenRepository.DeleteByTokenAndUserID`. See `TokenService.ConsumeToken`.
 
-**Signing a user out:** access tokens are stateless JWTs carrying `users.token_version`. Deleting stored tokens only ends refresh sessions; anything that must end every session (password change, account recovery) also bumps `token_version` in the same UPDATE, as `UserRepository.UpdatePassOrVerify` does for passwords.
+**Signing a user out:** access and refresh tokens both carry `users.token_version`, and `JWTAuth` / `RefreshAuth` reject a token whose version is older. Anything that must end every session (password change, account recovery) bumps `token_version` in the same UPDATE that makes the change, as `UserRepository.Update` and `UpdatePassOrVerify` do for passwords. Deleting stored tokens afterwards is cleanup, not the revocation.
 
 ## Verify
 
