@@ -84,7 +84,7 @@ func newApp(d *handlerDeps, currentUser *domain.User) *fiber.App {
 	app.Get("/auth/google-callback", authH.GoogleCallback)
 	app.Post("/auth/forgot-password", authH.ForgotPassword)
 	app.Post("/auth/send-verification-email", withUser, authH.SendVerificationEmail)
-	app.Patch("/v1/users/:userId", userH.UpdateUser)
+	app.Patch("/v1/users/:userId", withUser, userH.UpdateUser)
 	return app
 }
 
@@ -288,5 +288,23 @@ func TestUpdateUser_PathIDWinsOverBody(t *testing.T) {
 
 	body := `{"user_id":"` + uuid.NewString() + `","name":"New"}`
 	resp, _ := do(t, newApp(d, nil), jsonReq(http.MethodPatch, "/v1/users/"+pathID.String(), body))
+	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
+}
+
+// The actor decides whether current_password is required, so it must come from
+// the access token, never from the body.
+func TestUpdateUser_ActorComesFromTheToken(t *testing.T) {
+	d := newDeps(t)
+	me := &domain.User{ID: uuid.New()}
+	d.users.EXPECT().UpdateUser(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ any, req *model.UpdateUserRequest) (*domain.User, error) {
+			assert.Equal(t, me.ID.String(), req.ActorID)
+			assert.Equal(t, "old", req.CurrentPassword)
+			return &domain.User{ID: me.ID}, nil
+		})
+
+	body := `{"actor_id":"` + uuid.NewString() + `","ActorID":"` + uuid.NewString() +
+		`","email":"new@example.com","current_password":"old"}`
+	resp, _ := do(t, newApp(d, me), jsonReq(http.MethodPatch, "/v1/users/"+me.ID.String(), body))
 	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
 }

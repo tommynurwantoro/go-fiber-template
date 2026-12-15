@@ -54,6 +54,13 @@ type ErrorDuplicateEmail struct {
 	TraceID string `json:"trace_id,omitempty" example:"123e4567-e89b-12d3-a456-426614174000"`
 }
 
+// ErrorTooManyRequests represents 429 error from a rate limiter
+type ErrorTooManyRequests struct {
+	Status  string `json:"status" example:"APP10"`
+	Message string `json:"message" example:"Too many requests, please try again later"`
+	TraceID string `json:"trace_id,omitempty" example:"123e4567-e89b-12d3-a456-426614174000"`
+}
+
 // ErrorFailedLogin represents 401 error for invalid credentials
 type ErrorFailedLogin struct {
 	Status  string `json:"status" example:"APP07"`

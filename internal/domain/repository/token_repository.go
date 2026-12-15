@@ -3,6 +3,7 @@ package repository
 import (
 	"app/internal/domain"
 	"context"
+	"time"
 )
 
 //go:generate mockgen -source=token_repository.go -destination=../../adapter/database/repository/mocks/token_repository.go -package=mocks
@@ -14,4 +15,7 @@ type TokenRepository interface {
 	// no row matched. Use it to consume single-use tokens atomically.
 	DeleteByTokenAndUserID(ctx context.Context, tokenType domain.TokenType, tokenHash, userID string) error
 	GetByTokenAndUserID(ctx context.Context, tokenHash, userID string) (*domain.Token, error)
+	// ExistsExpiringAfter reports whether userID has a token of tokenType that
+	// expires after t.
+	ExistsExpiringAfter(ctx context.Context, tokenType domain.TokenType, userID string, t time.Time) (bool, error)
 }

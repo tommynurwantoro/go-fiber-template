@@ -3,6 +3,7 @@ package handler
 import (
 	"app/internal/application/model"
 	"app/internal/application/service"
+	"app/internal/domain"
 	"app/internal/pkg/formatter"
 	"math"
 
@@ -147,7 +148,7 @@ func (u *UserHandlerImpl) CreateUser(c *fiber.Ctx) error {
 
 // @Tags         Users
 // @Summary      Update a user
-// @Description  Update user by ID. Users can update only their own data; admins (manageUsers) can update any user. Provide at least one of name, email, or password.
+// @Description  Update user by ID. Users can update only their own data; admins (manageUsers) can update any user. Provide at least one of name, email, or password. Changing your own email or password also requires current_password; failed attempts are rate limited.
 // @Security     BearerAuth
 // @Accept       json
 // @Produce      json
@@ -157,9 +158,10 @@ func (u *UserHandlerImpl) CreateUser(c *fiber.Ctx) error {
 // @Success      200  {object}  model.UpdateUserResponse
 // @Failure      400  {object}  model.ErrorInvalidRequest  "Invalid user ID or request body"
 // @Failure      401  {object}  model.ErrorUnauthorized  "Invalid or missing access token"
-// @Failure      403  {object}  model.ErrorForbidden  "Insufficient permissions"
+// @Failure      403  {object}  model.ErrorForbidden  "Insufficient permissions, or wrong current_password"
 // @Failure      404  {object}  model.ErrorNotFound  "User not found"
 // @Failure      409  {object}  model.ErrorDuplicateEmail  "Email already in use"
+// @Failure      429  {object}  model.ErrorTooManyRequests  "Too many failed attempts"
 func (u *UserHandlerImpl) UpdateUser(c *fiber.Ctx) error {
 	req := new(model.UpdateUserRequest)
 	userID := c.Params("userId")
@@ -173,8 +175,13 @@ func (u *UserHandlerImpl) UpdateUser(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "Invalid request body")
 	}
 
-	// Set after parsing so the request body can never choose which user is updated.
+	// Set after parsing so the request body can never choose which user is updated,
+	// or claim to be someone else to skip the current-password check.
 	req.UserID = userID
+	req.ActorID = ""
+	if actor, ok := c.Locals("user").(*domain.User); ok && actor != nil {
+		req.ActorID = actor.ID.String()
+	}
 
 	user, err := u.UserService.UpdateUser(c.UserContext(), req)
 	if err != nil {

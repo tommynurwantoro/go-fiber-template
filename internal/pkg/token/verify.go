@@ -17,10 +17,14 @@ type Claims struct {
 	// Version is the user's token_version when the token was issued. Bumping the
 	// user's version (password reset, account takeover) invalidates older tokens.
 	Version int `json:"ver,omitempty"`
-	// Email binds a verify-email token to the address it was sent to.
+	// Email binds a verify-email or reset-password token to the address it was sent to.
 	Email string `json:"email,omitempty"`
 	jwt.RegisteredClaims
 }
+
+// ClockSkewLeeway is how far iat may be in the future, and exp in the past, when
+// a token is checked. It also means a token works up to this long after it expires.
+const ClockSkewLeeway = 5 * time.Second
 
 // Extra holds optional claims for SignWith.
 type Extra struct {
@@ -77,6 +81,9 @@ func Parse(tokenStr, secret, tokenType string) (*Claims, error) {
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
+		// Replicas' clocks drift a little. Without leeway a token signed by a
+		// replica that is ahead has an iat in the future elsewhere and is rejected.
+		jwt.WithLeeway(ClockSkewLeeway),
 	)
 	if err != nil || !parsed.Valid {
 		return nil, myerrors.ErrInvalidToken

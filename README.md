@@ -299,7 +299,7 @@ List of available routes:
 `POST /auth/login` - login\
 `POST /auth/logout` - logout\
 `POST /auth/refresh-tokens` - refresh auth tokens\
-`POST /auth/forgot-password` - send reset password email\
+`POST /auth/forgot-password` - send reset password email (at most one per account every 5 minutes)\
 `POST /auth/reset-password` - reset password\
 `POST /auth/send-verification-email` - send verification email\
 `POST /auth/verify-email` - verify email\
@@ -310,7 +310,7 @@ List of available routes:
 `POST /v1/users` - create a user\
 `GET /v1/users` - get all users\
 `GET /v1/users/:userId` - get user\
-`PATCH /v1/users/:userId` - update user\
+`PATCH /v1/users/:userId` - update user (changing your own email or password needs `current_password`)\
 `DELETE /v1/users/:userId` - delete user
 
 **Health check**:\

@@ -133,8 +133,16 @@ func (s *TokenServiceImpl) GenerateAccessToken(_ context.Context, user *domain.U
 	}, nil
 }
 
-// GenerateResetPasswordToken returns myerrors.ErrUserNotFound for unknown emails.
-// Callers facing the public must not reveal that difference to the client.
+// ResetPasswordCooldown is the shortest gap between two reset emails to one account,
+// whichever IP asks. It caps how hard one inbox can be flooded, and since a new
+// reset token replaces the old one, it is also how long a sent link is safe from
+// being killed by someone else's request.
+const ResetPasswordCooldown = 5 * time.Minute
+
+// GenerateResetPasswordToken returns myerrors.ErrUserNotFound for unknown emails and
+// myerrors.ErrResetPasswordCooldown when a link was sent within ResetPasswordCooldown.
+// Callers facing the public must not reveal either to the client. The token is
+// bound to the account's current email.
 func (s *TokenServiceImpl) GenerateResetPasswordToken(
 	ctx context.Context, req *model.ForgotPasswordRequest,
 ) (*domain.Token, error) {
@@ -147,8 +155,23 @@ func (s *TokenServiceImpl) GenerateResetPasswordToken(
 		return nil, err
 	}
 
-	expires := time.Now().UTC().Add(s.Conf.JWT.ResetPasswordExpire)
-	return s.issueAndSave(ctx, user.ID.String(), domain.TokenTypeResetPassword, expires, token.Extra{})
+	// A token issued less than the cooldown ago expires later than now+expire-cooldown.
+	// Comparing expiry (always written in UTC) avoids trusting created_at's time zone.
+	now := time.Now().UTC()
+	expire := s.Conf.JWT.ResetPasswordExpire
+	recent, err := s.TokenRepository.ExistsExpiringAfter(
+		ctx, domain.TokenTypeResetPassword, user.ID.String(), now.Add(max(expire-ResetPasswordCooldown, 0)),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if recent {
+		return nil, myerrors.ErrResetPasswordCooldown
+	}
+
+	return s.issueAndSave(
+		ctx, user.ID.String(), domain.TokenTypeResetPassword, now.Add(expire), token.Extra{Email: user.Email},
+	)
 }
 
 func (s *TokenServiceImpl) GenerateVerifyEmailToken(ctx context.Context, user *domain.User) (*domain.Token, error) {

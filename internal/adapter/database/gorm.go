@@ -3,6 +3,9 @@ package database
 import (
 	"app/config"
 	"fmt"
+	"log"
+	"os"
+	"time"
 
 	"github.com/tommynurwantoro/golog"
 	"gorm.io/driver/postgres"
@@ -33,7 +36,7 @@ func (g *Gorm) Startup() error {
 	)
 
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger:                 logger.Default.LogMode(gormLogLevel(g.Conf.Database.LogLevel)),
+		Logger:                 newGormLogger(log.New(os.Stdout, "\r\n", log.LstdFlags), g.Conf.Database.LogLevel),
 		SkipDefaultTransaction: true,
 		PrepareStmt:            true,
 		TranslateError:         true,
@@ -57,6 +60,19 @@ func (g *Gorm) Startup() error {
 	g.DB = db
 
 	return nil
+}
+
+// newGormLogger is gorm's default logger with ParameterizedQueries on. The default
+// prints SQL with the values filled in for failed and slow statements (and for
+// every statement at "info"), which puts password hashes, emails and token hashes
+// in the logs. With it on, logs show the placeholders only.
+func newGormLogger(w logger.Writer, level string) logger.Interface {
+	return logger.New(w, logger.Config{
+		SlowThreshold:        200 * time.Millisecond,
+		LogLevel:             gormLogLevel(level),
+		ParameterizedQueries: true,
+		Colorful:             false,
+	})
 }
 
 func gormLogLevel(level string) logger.LogLevel {

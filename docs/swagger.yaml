@@ -157,6 +157,18 @@ definitions:
         example: 123e4567-e89b-12d3-a456-426614174000
         type: string
     type: object
+  model.ErrorTooManyRequests:
+    properties:
+      message:
+        example: Too many requests, please try again later
+        type: string
+      status:
+        example: APP10
+        type: string
+      trace_id:
+        example: 123e4567-e89b-12d3-a456-426614174000
+        type: string
+    type: object
   model.ErrorUnauthorized:
     properties:
       message:
@@ -375,6 +387,10 @@ definitions:
     type: object
   model.UpdateUserRequest:
     properties:
+      current_password:
+        example: OldPassw0rd!
+        maxLength: 72
+        type: string
       email:
         example: fake@example.com
         maxLength: 50
@@ -916,7 +932,8 @@ paths:
       - application/json
       description: Update user by ID. Users can update only their own data; admins
         (manageUsers) can update any user. Provide at least one of name, email, or
-        password.
+        password. Changing your own email or password also requires current_password;
+        failed attempts are rate limited.
       parameters:
       - description: User UUID
         in: path
@@ -945,7 +962,7 @@ paths:
           schema:
             $ref: '#/definitions/model.ErrorUnauthorized'
         "403":
-          description: Insufficient permissions
+          description: Insufficient permissions, or wrong current_password
           schema:
             $ref: '#/definitions/model.ErrorForbidden'
         "404":
@@ -956,6 +973,10 @@ paths:
           description: Email already in use
           schema:
             $ref: '#/definitions/model.ErrorDuplicateEmail'
+        "429":
+          description: Too many failed attempts
+          schema:
+            $ref: '#/definitions/model.ErrorTooManyRequests'
       security:
       - BearerAuth: []
       summary: Update a user

@@ -75,11 +75,30 @@ func (s *verifyTestSuite) TestSign_EmptySecretRejected() {
 // ==================== Expiry ====================
 
 func (s *verifyTestSuite) TestVerifyToken_ExpiredToken() {
-	tok, err := Sign(testUserID, "access", time.Now().Add(-time.Second), s.testSecret)
+	tok, err := Sign(testUserID, "access", time.Now().Add(-ClockSkewLeeway-time.Second), s.testSecret)
 	s.Require().NoError(err)
 
 	_, err = VerifyToken(tok, s.testSecret, "access")
 	s.ErrorIs(err, myerrors.ErrInvalidToken)
+}
+
+// Regression: with no leeway, a replica whose clock is a second behind the signer
+// saw iat in the future and rejected a token that had just been issued.
+func (s *verifyTestSuite) TestVerifyToken_ToleratesSmallClockSkewOnIssuedAt() {
+	signIssuedAt := func(iat time.Time) string {
+		return s.signMap(jwt.SigningMethodHS256, jwt.MapClaims{
+			"sub":        testUserID,
+			"token_type": "access",
+			"iat":        iat.Unix(),
+			"exp":        time.Now().Add(time.Hour).Unix(),
+		})
+	}
+
+	_, err := VerifyToken(signIssuedAt(time.Now().Add(2*time.Second)), s.testSecret, "access")
+	s.NoError(err, "a couple of seconds of skew is accepted")
+
+	_, err = VerifyToken(signIssuedAt(time.Now().Add(time.Minute)), s.testSecret, "access")
+	s.ErrorIs(err, myerrors.ErrInvalidToken, "a token from the future is still rejected")
 }
 
 // Regression: tokens used to carry "expires_at", which the JWT library ignores,

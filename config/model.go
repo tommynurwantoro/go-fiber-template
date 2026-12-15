@@ -86,8 +86,9 @@ type DatabaseConfig struct {
 	MaxIdleConn     int           `mapstructure:"max_idle_conn"`
 	ConnMaxLifetime time.Duration `mapstructure:"conn_max_lifetime"`
 	MaxOpenConn     int           `mapstructure:"max_open_conn"`
-	// LogLevel for SQL logging: silent, error, warn or info. "info" logs every
-	// statement with its parameters, including password and token hashes.
+	// LogLevel for SQL logging: silent, error, warn or info. "error" logs failed
+	// statements, "warn" also slow ones (over 200ms), "info" every statement.
+	// Statements are logged with placeholders, never with their values.
 	LogLevel string `mapstructure:"log_level"`
 }
 

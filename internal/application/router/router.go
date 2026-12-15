@@ -51,7 +51,9 @@ func (r *Router) Startup() error {
 	user.Get("/", r.AuthMiddleware.JWTAuth("getUsers"), r.UserHandler.GetUsers)
 	user.Post("/", r.AuthMiddleware.JWTAuth("manageUsers"), r.UserHandler.CreateUser)
 	user.Get("/:userId", r.AuthMiddleware.JWTAuth("getUsers"), r.UserHandler.GetUserByID)
-	user.Patch("/:userId", r.AuthMiddleware.JWTAuth("manageUsers"), r.UserHandler.UpdateUser)
+	// Rate limit failures: a wrong current_password must not be guessable at full speed.
+	user.Patch("/:userId", middleware.LimiterConfig(r.App.ClientIP), middleware.ResolveErrors,
+		r.AuthMiddleware.JWTAuth("manageUsers"), r.UserHandler.UpdateUser)
 	user.Delete("/:userId", r.AuthMiddleware.JWTAuth("manageUsers"), r.UserHandler.DeleteUser)
 
 	return nil

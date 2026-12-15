@@ -102,6 +102,13 @@ func (u *UserServiceImpl) UpdateUser(ctx context.Context, req *model.UpdateUserR
 		return nil, myerrors.ErrInvalidRequest
 	}
 
+	editingSomeoneElse := req.ActorID != "" && req.ActorID != req.UserID
+	if (req.Email != "" || req.Password != "") && !editingSomeoneElse {
+		if err := u.checkCurrentPassword(ctx, req.UserID, req.CurrentPassword); err != nil {
+			return nil, err
+		}
+	}
+
 	if req.Password != "" {
 		hashedPassword, err := crypto.HashPassword(req.Password)
 		if err != nil {
@@ -138,6 +145,25 @@ func (u *UserServiceImpl) UpdateUser(ctx context.Context, req *model.UpdateUserR
 	}
 
 	return updatedUser, nil
+}
+
+// checkCurrentPassword guards changes to a user's own email or password: an access
+// token alone (which may be stolen) is not enough to take the account over.
+func (u *UserServiceImpl) checkCurrentPassword(ctx context.Context, userID, currentPassword string) error {
+	user, err := u.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if user.Password == "" {
+		return myerrors.ErrPasswordNotSet
+	}
+	if currentPassword == "" {
+		return myerrors.ErrCurrentPasswordRequired
+	}
+	if !crypto.CheckPasswordHash(currentPassword, user.Password) {
+		return myerrors.ErrWrongCurrentPassword
+	}
+	return nil
 }
 
 func (u *UserServiceImpl) UpdatePassOrVerify(

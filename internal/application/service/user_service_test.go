@@ -390,6 +390,73 @@ func (s *userServiceTestSuite) TestCreateUser_RepositoryError() {
 
 // ==================== UpdateUser Tests ====================
 
+// adminActor is an admin editing someone else's record: no current password needed.
+const adminActor = "0190a000-0000-7000-8000-000000000001"
+
+// Regression: a user (or anyone holding their stolen access token) could change
+// their own email or password with no proof of the current password.
+func (s *userServiceTestSuite) TestUpdateUser_SelfChangeNeedsCurrentPassword() {
+	self := s.testUUID.String()
+	stored := &domain.User{ID: s.testUUID, Email: "test@example.com", Password: s.hashedPass}
+
+	cases := map[string]struct {
+		req  *model.UpdateUserRequest
+		want error
+	}{
+		"missing":       {&model.UpdateUserRequest{UserID: self, ActorID: self, Password: "Passw0rd!"}, myerrors.ErrCurrentPasswordRequired},
+		"wrong":         {&model.UpdateUserRequest{UserID: self, ActorID: self, Email: "x@example.com", CurrentPassword: "nope"}, myerrors.ErrWrongCurrentPassword},
+		"unknown actor": {&model.UpdateUserRequest{UserID: self, Email: "x@example.com"}, myerrors.ErrCurrentPasswordRequired},
+	}
+	for name, tc := range cases {
+		s.Run(name, func() {
+			s.mockValidator.EXPECT().Validate(s.ctx, tc.req).Return(nil)
+			s.mockUserRepo.EXPECT().GetByID(s.ctx, self).Return(stored, nil)
+			// No Update call: the change must not happen.
+
+			result, err := s.userService.UpdateUser(s.ctx, tc.req)
+			s.ErrorIs(err, tc.want)
+			s.Nil(result)
+		})
+	}
+}
+
+func (s *userServiceTestSuite) TestUpdateUser_SelfChangeWithCurrentPassword() {
+	self := s.testUUID.String()
+	req := &model.UpdateUserRequest{UserID: self, ActorID: self, Email: "new@example.com", CurrentPassword: "password123"}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().GetByID(s.ctx, self).Return(&domain.User{ID: s.testUUID, Password: s.hashedPass}, nil)
+	s.mockUserRepo.EXPECT().Update(s.ctx, gomock.Any()).Return(&domain.User{ID: s.testUUID, Email: "new@example.com"}, nil)
+
+	result, err := s.userService.UpdateUser(s.ctx, req)
+	s.Require().NoError(err)
+	s.Equal("new@example.com", result.Email)
+}
+
+// A Google-only account has no password to confirm; it sets one through
+// forgot-password (which proves control of the mailbox) instead.
+func (s *userServiceTestSuite) TestUpdateUser_SelfChangeWithoutAStoredPassword() {
+	self := s.testUUID.String()
+	req := &model.UpdateUserRequest{UserID: self, ActorID: self, Password: "Passw0rd!", CurrentPassword: "anything"}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().GetByID(s.ctx, self).Return(&domain.User{ID: s.testUUID}, nil)
+
+	_, err := s.userService.UpdateUser(s.ctx, req)
+	s.ErrorIs(err, myerrors.ErrPasswordNotSet)
+}
+
+func (s *userServiceTestSuite) TestUpdateUser_SelfNameChangeNeedsNoPassword() {
+	self := s.testUUID.String()
+	req := &model.UpdateUserRequest{UserID: self, ActorID: self, Name: "New Name"}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().Update(s.ctx, gomock.Any()).Return(&domain.User{ID: s.testUUID, Name: "New Name"}, nil)
+
+	_, err := s.userService.UpdateUser(s.ctx, req)
+	s.NoError(err)
+}
+
 func (s *userServiceTestSuite) TestUpdateUser_Success_NameOnly() {
 	req := &model.UpdateUserRequest{
 		UserID: s.testUUID.String(),
@@ -421,8 +488,9 @@ func (s *userServiceTestSuite) TestUpdateUser_Success_NameOnly() {
 
 func (s *userServiceTestSuite) TestUpdateUser_Success_EmailOnly() {
 	req := &model.UpdateUserRequest{
-		UserID: s.testUUID.String(),
-		Email:  "newemail@example.com",
+		UserID:  s.testUUID.String(),
+		ActorID: adminActor,
+		Email:   "newemail@example.com",
 	}
 
 	updatedUser := &domain.User{
@@ -451,6 +519,7 @@ func (s *userServiceTestSuite) TestUpdateUser_Success_EmailOnly() {
 func (s *userServiceTestSuite) TestUpdateUser_Success_WithPassword() {
 	req := &model.UpdateUserRequest{
 		UserID:   s.testUUID.String(),
+		ActorID:  adminActor,
 		Name:     "Updated Name",
 		Password: "newpassword123",
 	}
@@ -487,7 +556,7 @@ func (s *userServiceTestSuite) TestUpdateUser_Success_WithPassword() {
 // The password is already saved and token_version bumped, so a failed cleanup
 // must not turn the change into an error.
 func (s *userServiceTestSuite) TestUpdateUser_WithPassword_TokenCleanupFailureIsNotFatal() {
-	req := &model.UpdateUserRequest{UserID: s.testUUID.String(), Password: "newpassword123"}
+	req := &model.UpdateUserRequest{UserID: s.testUUID.String(), ActorID: adminActor, Password: "newpassword123"}
 
 	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
 	s.mockUserRepo.EXPECT().Update(s.ctx, gomock.Any()).Return(&domain.User{ID: s.testUUID}, nil)
@@ -502,6 +571,7 @@ func (s *userServiceTestSuite) TestUpdateUser_WithPassword_TokenCleanupFailureIs
 func (s *userServiceTestSuite) TestUpdateUser_Success_AllFields() {
 	req := &model.UpdateUserRequest{
 		UserID:   s.testUUID.String(),
+		ActorID:  adminActor,
 		Name:     "New Name",
 		Email:    "newemail@example.com",
 		Password: "newpassword123",
@@ -571,8 +641,9 @@ func (s *userServiceTestSuite) TestUpdateUser_EmptyUpdateFields() {
 
 func (s *userServiceTestSuite) TestUpdateUser_EmailAlreadyInUse() {
 	req := &model.UpdateUserRequest{
-		UserID: s.testUUID.String(),
-		Email:  "existing@example.com",
+		UserID:  s.testUUID.String(),
+		ActorID: adminActor,
+		Email:   "existing@example.com",
 	}
 
 	s.mockValidator.EXPECT().

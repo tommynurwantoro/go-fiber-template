@@ -36,6 +36,16 @@ var sensitiveKeys = map[string]struct{}{
 	"client_secret": {},
 }
 
+// isSensitiveKey also matches any key containing "password", so a new password
+// field (current_password, confirm_password, ...) is redacted without being listed.
+func isSensitiveKey(k string) bool {
+	lower := strings.ToLower(k)
+	if _, ok := sensitiveKeys[lower]; ok {
+		return true
+	}
+	return strings.Contains(lower, "password")
+}
+
 func Log(codeMap map[error]formatter.Status, statusMap map[error]int) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		startTime := time.Now()
@@ -117,7 +127,7 @@ func redactValue(v any) any {
 	switch val := v.(type) {
 	case map[string]any:
 		for k, inner := range val {
-			if _, ok := sensitiveKeys[strings.ToLower(k)]; ok {
+			if isSensitiveKey(k) {
 				val[k] = redacted
 				continue
 			}

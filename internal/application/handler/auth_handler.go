@@ -238,7 +238,8 @@ func (a *AuthHandlerImpl) ForgotPassword(c *fiber.Ctx) error {
 			bgCtx, &model.ForgotPasswordRequest{Email: email},
 		)
 		if err != nil {
-			if !errors.Is(err, myerrors.ErrUserNotFound) {
+			// Unknown email, or a link already went out moments ago: nothing to send.
+			if !errors.Is(err, myerrors.ErrUserNotFound) && !errors.Is(err, myerrors.ErrResetPasswordCooldown) {
 				golog.Error("Error generating reset password token", err)
 			}
 			return

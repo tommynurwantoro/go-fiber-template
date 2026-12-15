@@ -256,7 +256,15 @@ func (s *tokenServiceTestSuite) TestGenerateAccessToken_InvalidUserID() {
 func (s *tokenServiceTestSuite) TestGenerateResetPasswordToken_Success() {
 	req := &model.ForgotPasswordRequest{Email: "test@example.com"}
 	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
-	s.mockUserSvc.EXPECT().GetUserByEmail(s.ctx, req.Email).Return(&domain.User{ID: s.testUUID}, nil)
+	s.mockUserSvc.EXPECT().GetUserByEmail(s.ctx, req.Email).
+		Return(&domain.User{ID: s.testUUID, Email: "test@example.com"}, nil)
+	s.mockTokenRepo.EXPECT().
+		ExistsExpiringAfter(s.ctx, domain.TokenTypeResetPassword, s.testUUID.String(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ domain.TokenType, _ string, after time.Time) (bool, error) {
+			// expire (15m) minus cooldown (5m): a token newer than 5 minutes expires after this.
+			s.WithinDuration(time.Now().Add(10*time.Minute), after, time.Minute)
+			return false, nil
+		})
 	s.mockTokenRepo.EXPECT().Delete(s.ctx, domain.TokenTypeResetPassword, s.testUUID.String()).Return(nil)
 	s.mockTokenRepo.EXPECT().Create(s.ctx, gomock.Any()).DoAndReturn(echoCreate)
 
@@ -264,9 +272,34 @@ func (s *tokenServiceTestSuite) TestGenerateResetPasswordToken_Success() {
 	s.Require().NoError(err)
 	s.Equal(domain.TokenTypeResetPassword, got.Type)
 
-	userID, err := token.VerifyToken(got.Token, s.testSecret, domain.TokenTypeResetPassword.String())
-	s.NoError(err)
-	s.Equal(s.testUUID.String(), userID)
+	claims, err := token.Parse(got.Token, s.testSecret, domain.TokenTypeResetPassword.String())
+	s.Require().NoError(err)
+	s.Equal(s.testUUID.String(), claims.Subject)
+	s.Equal("test@example.com", claims.Email, "reset links are bound to the address they go to")
+}
+
+// Regression: every request replaced the previous reset token, so anyone could
+// flood one inbox from many IPs and keep killing the link the owner just got.
+func (s *tokenServiceTestSuite) TestGenerateResetPasswordToken_CooldownPerAccount() {
+	req := &model.ForgotPasswordRequest{Email: "test@example.com"}
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserSvc.EXPECT().GetUserByEmail(s.ctx, req.Email).Return(&domain.User{ID: s.testUUID, Email: req.Email}, nil)
+	s.mockTokenRepo.EXPECT().ExistsExpiringAfter(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(true, nil)
+	// No Delete/Create: the link already sent stays valid.
+
+	_, err := s.tokenService.GenerateResetPasswordToken(s.ctx, req)
+	s.ErrorIs(err, myerrors.ErrResetPasswordCooldown)
+}
+
+func (s *tokenServiceTestSuite) TestGenerateResetPasswordToken_CooldownCheckError() {
+	req := &model.ForgotPasswordRequest{Email: "test@example.com"}
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserSvc.EXPECT().GetUserByEmail(s.ctx, req.Email).Return(&domain.User{ID: s.testUUID, Email: req.Email}, nil)
+	s.mockTokenRepo.EXPECT().ExistsExpiringAfter(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(false, myerrors.ErrGetTokenByUserIDFailed)
+
+	_, err := s.tokenService.GenerateResetPasswordToken(s.ctx, req)
+	s.ErrorIs(err, myerrors.ErrGetTokenByUserIDFailed)
 }
 
 func (s *tokenServiceTestSuite) TestGenerateResetPasswordToken_ValidationErrorPassedThrough() {

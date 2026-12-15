@@ -184,6 +184,38 @@ func (s *tokenRepositoryTestSuite) TestGetByTokenAndUserID_Error() {
 	s.True(errors.Is(err, myerrors.ErrGetTokenByUserIDFailed))
 }
 
+func (s *tokenRepositoryTestSuite) TestExistsExpiringAfter() {
+	userID := uuid.Must(uuid.NewV7())
+	now := time.Now().UTC()
+	_, err := s.repo.Create(s.ctx, s.makeToken("reset", userID, domain.TokenTypeResetPassword, now.Add(10*time.Minute)))
+	s.Require().NoError(err)
+
+	got, err := s.repo.ExistsExpiringAfter(s.ctx, domain.TokenTypeResetPassword, userID.String(), now.Add(5*time.Minute))
+	s.NoError(err)
+	s.True(got)
+
+	got, err = s.repo.ExistsExpiringAfter(s.ctx, domain.TokenTypeResetPassword, userID.String(), now.Add(11*time.Minute))
+	s.NoError(err)
+	s.False(got, "expires too soon")
+
+	got, err = s.repo.ExistsExpiringAfter(s.ctx, domain.TokenTypeVerifyEmail, userID.String(), now)
+	s.NoError(err)
+	s.False(got, "other token type")
+
+	got, err = s.repo.ExistsExpiringAfter(s.ctx, domain.TokenTypeResetPassword, uuid.NewString(), now)
+	s.NoError(err)
+	s.False(got, "other user")
+}
+
+func (s *tokenRepositoryTestSuite) TestExistsExpiringAfter_Error() {
+	sqlDB, err := s.gormDB.DB()
+	s.Require().NoError(err)
+	s.Require().NoError(sqlDB.Close())
+
+	_, err = s.repo.ExistsExpiringAfter(s.ctx, domain.TokenTypeResetPassword, uuid.NewString(), time.Now())
+	s.ErrorIs(err, myerrors.ErrGetTokenByUserIDFailed)
+}
+
 func (s *tokenRepositoryTestSuite) TestGetByTokenAndUserID_ExpiredIsNotFound() {
 	userID := uuid.Must(uuid.NewV7())
 	_, err := s.repo.Create(s.ctx, s.makeToken("old", userID, domain.TokenTypeRefresh, time.Now().UTC().Add(-time.Minute)))

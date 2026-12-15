@@ -759,7 +759,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update user by ID. Users can update only their own data; admins (manageUsers) can update any user. Provide at least one of name, email, or password.",
+                "description": "Update user by ID. Users can update only their own data; admins (manageUsers) can update any user. Provide at least one of name, email, or password. Changing your own email or password also requires current_password; failed attempts are rate limited.",
                 "consumes": [
                     "application/json"
                 ],
@@ -808,7 +808,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Insufficient permissions",
+                        "description": "Insufficient permissions, or wrong current_password",
                         "schema": {
                             "$ref": "#/definitions/model.ErrorForbidden"
                         }
@@ -823,6 +823,12 @@ const docTemplate = `{
                         "description": "Email already in use",
                         "schema": {
                             "$ref": "#/definitions/model.ErrorDuplicateEmail"
+                        }
+                    },
+                    "429": {
+                        "description": "Too many failed attempts",
+                        "schema": {
+                            "$ref": "#/definitions/model.ErrorTooManyRequests"
                         }
                     }
                 }
@@ -1041,6 +1047,23 @@ const docTemplate = `{
                 "status": {
                     "type": "string",
                     "example": "APP04"
+                },
+                "trace_id": {
+                    "type": "string",
+                    "example": "123e4567-e89b-12d3-a456-426614174000"
+                }
+            }
+        },
+        "model.ErrorTooManyRequests": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "type": "string",
+                    "example": "Too many requests, please try again later"
+                },
+                "status": {
+                    "type": "string",
+                    "example": "APP10"
                 },
                 "trace_id": {
                     "type": "string",
@@ -1352,6 +1375,11 @@ const docTemplate = `{
         "model.UpdateUserRequest": {
             "type": "object",
             "properties": {
+                "current_password": {
+                    "type": "string",
+                    "maxLength": 72,
+                    "example": "OldPassw0rd!"
+                },
                 "email": {
                     "type": "string",
                     "maxLength": 50,

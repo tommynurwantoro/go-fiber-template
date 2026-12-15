@@ -68,6 +68,20 @@ func (r *TokenRepositoryImpl) DeleteByTokenAndUserID(
 	return nil
 }
 
+func (r *TokenRepositoryImpl) ExistsExpiringAfter(
+	ctx context.Context, tokenType domain.TokenType, userID string, t time.Time,
+) (bool, error) {
+	var count int64
+	result := r.DB.GetDB().WithContext(ctx).Model(&domain.Token{}).
+		Where("type = ? AND user_id = ? AND expires > ?", tokenType.String(), userID, t.UTC()).
+		Count(&count)
+	if result.Error != nil {
+		golog.Error("Error checking for token", result.Error)
+		return false, myerrors.ErrGetTokenByUserIDFailed
+	}
+	return count > 0, nil
+}
+
 func (r *TokenRepositoryImpl) GetByTokenAndUserID(
 	ctx context.Context, tokenHash, userID string,
 ) (*domain.Token, error) {

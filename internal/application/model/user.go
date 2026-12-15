@@ -27,10 +27,15 @@ type UpdatePassOrVerifyRequest struct {
 }
 
 type UpdateUserRequest struct {
-	UserID   string `json:"-" validate:"required,uuid"`
-	Name     string `json:"name" validate:"omitempty,max=50" example:"fake name"`
-	Email    string `json:"email" validate:"omitempty,email,max=50" example:"fake@example.com"`
-	Password string `json:"password" validate:"omitempty,min=8,max=72,bcrypt-max,strong-password" example:"Passw0rd!"`
+	UserID string `json:"-" validate:"required,uuid"`
+	// ActorID is the authenticated caller, set by the handler. Unless it is set and
+	// differs from UserID (an admin editing someone else), changing email or
+	// password requires CurrentPassword.
+	ActorID         string `json:"-" validate:"omitempty,uuid"`
+	Name            string `json:"name" validate:"omitempty,max=50" example:"fake name"`
+	Email           string `json:"email" validate:"omitempty,email,max=50" example:"fake@example.com"`
+	Password        string `json:"password" validate:"omitempty,min=8,max=72,bcrypt-max,strong-password" example:"Passw0rd!"`
+	CurrentPassword string `json:"current_password" validate:"omitempty,max=72" example:"OldPassw0rd!"`
 }
 
 type UpdateUserResponse struct {

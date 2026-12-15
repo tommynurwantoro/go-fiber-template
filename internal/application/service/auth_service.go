@@ -128,8 +128,21 @@ func (s *AuthServiceImpl) ResetPassword(ctx context.Context, req *model.ResetPas
 	}
 	userID := claims.Subject
 
+	// The link was sent to the account's email at the time. If the email has
+	// changed since, the old mailbox no longer speaks for this account.
+	user, err := s.UserService.GetUserByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, myerrors.ErrUserNotFound) {
+			return myerrors.ErrInvalidToken
+		}
+		return err
+	}
+	if claims.Email == "" || claims.Email != user.Email {
+		return myerrors.ErrInvalidToken
+	}
+
 	// Setting a password bumps the user's token version, which invalidates every
-	// access token; deleting the stored tokens ends refresh sessions too.
+	// access and refresh token; deleting the stored tokens is cleanup.
 	if errUpdate := s.UserService.UpdatePassOrVerify(ctx, &model.UpdatePassOrVerifyRequest{
 		Password: req.Password,
 	}, userID); errUpdate != nil {
