@@ -17,7 +17,7 @@ func newLimitedApp() *fiber.App {
 	app := fiber.New(fiber.Config{ErrorHandler: func(c *fiber.Ctx, err error) error {
 		return c.SendStatus(fiber.StatusUnauthorized)
 	}})
-	app.Use("/auth", LimiterConfig(), ResolveErrors)
+	app.Use("/auth", LimiterConfig(nil), ResolveErrors)
 	app.Post("/auth/login", func(c *fiber.Ctx) error {
 		if c.Query("ok") == "1" {
 			return c.SendStatus(fiber.StatusOK)
@@ -57,7 +57,7 @@ func TestLimiter_SkipsSuccessfulRequests(t *testing.T) {
 // never counted it and one client could send unlimited reset emails.
 func TestEmailLimiter_CountsSuccessfulRequestsAcrossRoutes(t *testing.T) {
 	app := fiber.New()
-	emailLimit := EmailLimiterConfig()
+	emailLimit := EmailLimiterConfig(nil)
 	ok := func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) }
 	app.Post("/auth/forgot-password", emailLimit, ok)
 	app.Post("/auth/send-verification-email", emailLimit, ok)

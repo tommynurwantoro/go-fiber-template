@@ -138,3 +138,33 @@ func TestJWTAuth_CaseInsensitiveScheme(t *testing.T) {
 	got := doGet(t, app, "/users/x", "bearer "+signAccess(t, id, domain.TokenTypeAccess, time.Now().Add(time.Hour)))
 	assert.Equal(t, fiber.StatusOK, got)
 }
+
+// Regression: a password reset or account takeover deleted refresh tokens but left
+// already-issued access tokens working until they expired.
+func TestJWTAuth_RejectsTokensFromAnOlderTokenVersion(t *testing.T) {
+	id := uuid.New()
+	sign := func(version int) string {
+		tok, err := token.SignWith(id.String(), domain.TokenTypeAccess.String(), time.Now().Add(time.Hour),
+			authTestSecret, token.Extra{Version: version})
+		require.NoError(t, err)
+		return "Bearer " + tok
+	}
+
+	for name, tc := range map[string]struct {
+		tokenVersion, userVersion, status int
+	}{
+		"current version": {2, 2, fiber.StatusOK},
+		"older version":   {1, 2, fiber.StatusUnauthorized},
+		"pre-upgrade":     {0, 1, fiber.StatusUnauthorized},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			users := mocks.NewMockUserService(ctrl)
+			users.EXPECT().GetUserByID(gomock.Any(), id.String()).
+				Return(&domain.User{ID: id, Role: "user", TokenVersion: tc.userVersion}, nil)
+
+			app := newAuthApp(t, users)
+			assert.Equal(t, tc.status, doGet(t, app, "/users/"+id.String(), sign(tc.tokenVersion)))
+		})
+	}
+}

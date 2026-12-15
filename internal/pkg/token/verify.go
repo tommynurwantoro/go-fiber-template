@@ -14,17 +14,35 @@ import (
 // TokenType distinguishes access, refresh, reset-password and verify-email tokens.
 type Claims struct {
 	TokenType string `json:"token_type"`
+	// Version is the user's token_version when the token was issued. Bumping the
+	// user's version (password reset, account takeover) invalidates older tokens.
+	Version int `json:"ver,omitempty"`
+	// Email binds a verify-email token to the address it was sent to.
+	Email string `json:"email,omitempty"`
 	jwt.RegisteredClaims
+}
+
+// Extra holds optional claims for SignWith.
+type Extra struct {
+	Version int
+	Email   string
 }
 
 // Sign issues an HS256 token for userID that expires at expires.
 func Sign(userID, tokenType string, expires time.Time, secret string) (string, error) {
+	return SignWith(userID, tokenType, expires, secret, Extra{})
+}
+
+// SignWith is Sign with the optional claims in extra.
+func SignWith(userID, tokenType string, expires time.Time, secret string, extra Extra) (string, error) {
 	if secret == "" {
 		return "", errors.New("jwt secret is empty")
 	}
 
 	claims := Claims{
 		TokenType: tokenType,
+		Version:   extra.Version,
+		Email:     extra.Email,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID,
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -38,12 +56,21 @@ func Sign(userID, tokenType string, expires time.Time, secret string) (string, e
 
 // VerifyToken checks signature, algorithm, expiry and token type, and returns the user ID.
 func VerifyToken(tokenStr, secret, tokenType string) (string, error) {
+	claims, err := Parse(tokenStr, secret, tokenType)
+	if err != nil {
+		return "", err
+	}
+	return claims.Subject, nil
+}
+
+// Parse is VerifyToken returning all claims. Subject is a valid UUID when err is nil.
+func Parse(tokenStr, secret, tokenType string) (*Claims, error) {
 	if secret == "" {
-		return "", myerrors.ErrInvalidToken
+		return nil, myerrors.ErrInvalidToken
 	}
 
 	claims := &Claims{}
-	token, err := jwt.ParseWithClaims(
+	parsed, err := jwt.ParseWithClaims(
 		tokenStr,
 		claims,
 		func(_ *jwt.Token) (any, error) { return []byte(secret), nil },
@@ -51,17 +78,17 @@ func VerifyToken(tokenStr, secret, tokenType string) (string, error) {
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
 	)
-	if err != nil || !token.Valid {
-		return "", myerrors.ErrInvalidToken
+	if err != nil || !parsed.Valid {
+		return nil, myerrors.ErrInvalidToken
 	}
 
 	if claims.TokenType != tokenType {
-		return "", myerrors.ErrInvalidTokenType
+		return nil, myerrors.ErrInvalidTokenType
 	}
 
 	if _, errParse := uuid.Parse(claims.Subject); errParse != nil {
-		return "", myerrors.ErrInvalidTokenUserID
+		return nil, myerrors.ErrInvalidTokenUserID
 	}
 
-	return claims.Subject, nil
+	return claims, nil
 }

@@ -26,7 +26,7 @@ func (r *Router) Startup() error {
 
 	// Failed requests are rate limited for the whole group, see rest.Fiber.Startup.
 	// Endpoints that send email also share a stricter budget that counts every request.
-	emailLimit := middleware.EmailLimiterConfig()
+	emailLimit := middleware.EmailLimiterConfig(r.App.ClientIP)
 
 	auth := r.App.Group(rest.AuthRoutePrefix)
 	auth.Post("/register", r.AuthHandler.Register)

@@ -24,11 +24,21 @@ type Fiber struct {
 	*fiber.App
 	Conf *config.Config `inject:"config"`
 
+	// ClientIP resolves the client's IP for rate limiting, honouring http.proxy_header
+	// only for requests from http.trusted_proxies. Set in Startup.
+	ClientIP func(*fiber.Ctx) string
+
 	shutdownOnce sync.Once
 	shutdownErr  error
 }
 
 func (f *Fiber) Startup() error {
+	trustedProxies, err := f.Conf.Http.TrustedProxyPrefixes()
+	if err != nil {
+		return err
+	}
+	f.ClientIP = middleware.ClientIP(f.Conf.Http.ProxyHeader, trustedProxies)
+
 	f.App = fiber.New(fiber.Config{
 		Prefork:       f.Conf.Http.Prefork,
 		CaseSensitive: true,
@@ -39,6 +49,10 @@ func (f *Fiber) Startup() error {
 		ReadTimeout:   f.Conf.Http.ReadTimeout,
 		WriteTimeout:  f.Conf.Http.WriteTimeout,
 		ProxyHeader:   f.Conf.Http.ProxyHeader,
+		// c.IP() (used in logs) only reads ProxyHeader for requests from our proxies.
+		EnableTrustedProxyCheck: f.Conf.Http.ProxyHeader != "",
+		TrustedProxies:          f.Conf.Http.TrustedProxies,
+		EnableIPValidation:      true,
 	})
 
 	// Middleware setup. Recover goes first so a panic in any later middleware is caught.
@@ -46,7 +60,7 @@ func (f *Fiber) Startup() error {
 	f.Use(requestid.New(requestid.Config{
 		ContextKey: "traceId",
 	}))
-	f.Use(AuthRoutePrefix, middleware.LimiterConfig(), middleware.ResolveErrors)
+	f.Use(AuthRoutePrefix, middleware.LimiterConfig(f.ClientIP), middleware.ResolveErrors)
 	f.Use(helmet.New())
 	f.Use(compress.New())
 	f.Use(cors.New())

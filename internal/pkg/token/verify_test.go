@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -179,4 +180,26 @@ func (s *verifyTestSuite) TestVerifyToken_MissingSubject() {
 
 	_, err := VerifyToken(tok, s.testSecret, "access")
 	s.ErrorIs(err, myerrors.ErrInvalidTokenUserID)
+}
+
+func (s *verifyTestSuite) TestSignWith_ExtraClaimsRoundTrip() {
+	userID := uuid.NewString()
+	tok, err := SignWith(userID, "access", time.Now().Add(time.Hour), s.testSecret, Extra{Version: 3, Email: "a@example.com"})
+	s.Require().NoError(err)
+
+	claims, err := Parse(tok, s.testSecret, "access")
+	s.Require().NoError(err)
+	s.Equal(userID, claims.Subject)
+	s.Equal(3, claims.Version)
+	s.Equal("a@example.com", claims.Email)
+}
+
+func (s *verifyTestSuite) TestSign_DefaultsToVersionZeroAndNoEmail() {
+	tok, err := Sign(uuid.NewString(), "access", time.Now().Add(time.Hour), s.testSecret)
+	s.Require().NoError(err)
+
+	claims, err := Parse(tok, s.testSecret, "access")
+	s.Require().NoError(err)
+	s.Zero(claims.Version)
+	s.Empty(claims.Email)
 }

@@ -76,7 +76,7 @@ func (a *AuthHandlerImpl) Register(c *fiber.Ctx) error {
 		return err
 	}
 
-	accessToken, refreshToken, err := a.TokenService.GenerateAuthTokens(c.UserContext(), user.ID.String())
+	accessToken, refreshToken, err := a.TokenService.GenerateAuthTokens(c.UserContext(), user)
 	if err != nil {
 		return err
 	}
@@ -118,7 +118,7 @@ func (a *AuthHandlerImpl) Login(c *fiber.Ctx) error {
 		return err
 	}
 
-	accessToken, refreshToken, err := a.TokenService.GenerateAuthTokens(c.UserContext(), user.ID.String())
+	accessToken, refreshToken, err := a.TokenService.GenerateAuthTokens(c.UserContext(), user)
 	if err != nil {
 		return err
 	}
@@ -274,7 +274,7 @@ func (a *AuthHandlerImpl) SendVerificationEmail(c *fiber.Ctx) error {
 		return myerrors.ErrInvalidToken
 	}
 
-	verifyEmailToken, err := a.TokenService.GenerateVerifyEmailToken(c.UserContext(), user.ID.String())
+	verifyEmailToken, err := a.TokenService.GenerateVerifyEmailToken(c.UserContext(), user)
 	if err != nil {
 		return err
 	}
@@ -327,18 +327,25 @@ func (a *AuthHandlerImpl) GoogleLogin(c *fiber.Ctx) error {
 		return err
 	}
 
-	c.Cookie(&fiber.Cookie{
+	c.Cookie(a.stateCookie(state, oauthStateMaxAge))
+
+	return c.Redirect(a.GoogleAdapter.AuthCodeURL(state), fiber.StatusSeeOther)
+}
+
+// stateCookie builds the OAuth state cookie. Clearing must use the same Path as
+// setting, or the browser treats it as a different cookie and keeps the original.
+// maxAge < 0 deletes it (sent as Max-Age=0).
+func (a *AuthHandlerImpl) stateCookie(value string, maxAge int) *fiber.Cookie {
+	return &fiber.Cookie{
 		Name:     oauthStateCookie,
-		Value:    state,
+		Value:    value,
 		Path:     "/",
-		MaxAge:   oauthStateMaxAge,
+		MaxAge:   maxAge,
 		HTTPOnly: true,
 		Secure:   a.Conf.Environment == "production",
 		// Lax so the cookie is sent on the top-level redirect back from Google.
 		SameSite: fiber.CookieSameSiteLaxMode,
-	})
-
-	return c.Redirect(a.GoogleAdapter.AuthCodeURL(state), fiber.StatusSeeOther)
+	}
 }
 
 // @Tags         Auth
@@ -353,7 +360,7 @@ func (a *AuthHandlerImpl) GoogleLogin(c *fiber.Ctx) error {
 func (a *AuthHandlerImpl) GoogleCallback(c *fiber.Ctx) error {
 	state := c.Query("state")
 	storedState := c.Cookies(oauthStateCookie)
-	c.ClearCookie(oauthStateCookie) // one attempt per state
+	c.Cookie(a.stateCookie("", -1)) // one attempt per state
 
 	if state == "" || storedState == "" ||
 		subtle.ConstantTimeCompare([]byte(state), []byte(storedState)) != 1 {
@@ -380,7 +387,7 @@ func (a *AuthHandlerImpl) GoogleCallback(c *fiber.Ctx) error {
 		return err
 	}
 
-	accessToken, refreshToken, err := a.TokenService.GenerateAuthTokens(c.UserContext(), user.ID.String())
+	accessToken, refreshToken, err := a.TokenService.GenerateAuthTokens(c.UserContext(), user)
 	if err != nil {
 		return err
 	}

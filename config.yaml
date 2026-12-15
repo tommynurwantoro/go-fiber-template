@@ -9,6 +9,7 @@ http:
   shutdown_timeout: 15s
   prefork: false
   proxy_header: ""
+  trusted_proxies: []
 log:
   file_location: "logs"
   file_max_size: 50

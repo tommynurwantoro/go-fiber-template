@@ -23,12 +23,15 @@ type TokenService interface {
 	DeleteAllToken(ctx context.Context, userID string) error
 	GetTokenByRefreshToken(ctx context.Context, refreshToken string) (*domain.Token, error)
 	// ConsumeToken verifies a single-use token (reset password, verify email) and deletes it
-	// from storage in the same step, so it cannot be used twice. Returns the user ID.
-	ConsumeToken(ctx context.Context, rawToken string, tokenType domain.TokenType) (string, error)
-	GenerateAuthTokens(ctx context.Context, userID string) (*domain.Token, *domain.Token, error)
-	GenerateAccessToken(ctx context.Context, userID string) (*domain.Token, error)
+	// from storage in the same step, so it cannot be used twice. Returns its claims;
+	// Subject is the user ID.
+	ConsumeToken(ctx context.Context, rawToken string, tokenType domain.TokenType) (*token.Claims, error)
+	// GenerateAuthTokens and GenerateAccessToken embed user.TokenVersion in the access token.
+	GenerateAuthTokens(ctx context.Context, user *domain.User) (*domain.Token, *domain.Token, error)
+	GenerateAccessToken(ctx context.Context, user *domain.User) (*domain.Token, error)
 	GenerateResetPasswordToken(ctx context.Context, req *model.ForgotPasswordRequest) (*domain.Token, error)
-	GenerateVerifyEmailToken(ctx context.Context, userID string) (*domain.Token, error)
+	// GenerateVerifyEmailToken binds the token to user.Email.
+	GenerateVerifyEmailToken(ctx context.Context, user *domain.User) (*domain.Token, error)
 }
 
 type TokenServiceImpl struct {
@@ -66,35 +69,37 @@ func (s *TokenServiceImpl) GetTokenByRefreshToken(ctx context.Context, refreshTo
 
 func (s *TokenServiceImpl) ConsumeToken(
 	ctx context.Context, rawToken string, tokenType domain.TokenType,
-) (string, error) {
-	userID, err := token.VerifyToken(rawToken, s.Conf.JWT.Secret, tokenType.String())
+) (*token.Claims, error) {
+	claims, err := token.Parse(rawToken, s.Conf.JWT.Secret, tokenType.String())
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
-	errDel := s.TokenRepository.DeleteByTokenAndUserID(ctx, tokenType, crypto.HashToken(rawToken), userID)
+	errDel := s.TokenRepository.DeleteByTokenAndUserID(ctx, tokenType, crypto.HashToken(rawToken), claims.Subject)
 	if errDel != nil {
 		if errors.Is(errDel, myerrors.ErrTokenNotFound) {
 			// Already used, superseded by a newer token, or revoked.
-			return "", myerrors.ErrInvalidToken
+			return nil, myerrors.ErrInvalidToken
 		}
-		return "", errDel
+		return nil, errDel
 	}
 
-	return userID, nil
+	return claims, nil
 }
 
 func (s *TokenServiceImpl) GenerateAuthTokens(
 	ctx context.Context,
-	userID string,
+	user *domain.User,
 ) (*domain.Token, *domain.Token, error) {
-	accessToken, err := s.GenerateAccessToken(ctx, userID)
+	accessToken, err := s.GenerateAccessToken(ctx, user)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	refreshTokenExpires := time.Now().UTC().Add(time.Hour * 24 * time.Duration(s.Conf.JWT.RefreshExpire))
-	refreshTokenDomain, err := s.issueAndSave(ctx, userID, domain.TokenTypeRefresh, refreshTokenExpires)
+	refreshTokenDomain, err := s.issueAndSave(
+		ctx, user.ID.String(), domain.TokenTypeRefresh, refreshTokenExpires, token.Extra{},
+	)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -102,14 +107,16 @@ func (s *TokenServiceImpl) GenerateAuthTokens(
 	return accessToken, refreshTokenDomain, nil
 }
 
-func (s *TokenServiceImpl) GenerateAccessToken(_ context.Context, userID string) (*domain.Token, error) {
-	userUUID, err := uuid.Parse(userID)
-	if err != nil {
+func (s *TokenServiceImpl) GenerateAccessToken(_ context.Context, user *domain.User) (*domain.Token, error) {
+	if user == nil || user.ID == uuid.Nil {
 		return nil, myerrors.ErrInvalidTokenUserID
 	}
 
 	expires := time.Now().UTC().Add(s.Conf.JWT.Expire)
-	accessToken, err := token.Sign(userID, domain.TokenTypeAccess.String(), expires, s.Conf.JWT.Secret)
+	accessToken, err := token.SignWith(
+		user.ID.String(), domain.TokenTypeAccess.String(), expires, s.Conf.JWT.Secret,
+		token.Extra{Version: user.TokenVersion},
+	)
 	if err != nil {
 		golog.Error("Error generating access token", err)
 		return nil, myerrors.ErrGenerateTokenFailed
@@ -117,7 +124,7 @@ func (s *TokenServiceImpl) GenerateAccessToken(_ context.Context, userID string)
 
 	return &domain.Token{
 		Token:   accessToken,
-		UserID:  userUUID,
+		UserID:  user.ID,
 		Type:    domain.TokenTypeAccess,
 		Expires: expires,
 	}, nil
@@ -138,25 +145,31 @@ func (s *TokenServiceImpl) GenerateResetPasswordToken(
 	}
 
 	expires := time.Now().UTC().Add(s.Conf.JWT.ResetPasswordExpire)
-	return s.issueAndSave(ctx, user.ID.String(), domain.TokenTypeResetPassword, expires)
+	return s.issueAndSave(ctx, user.ID.String(), domain.TokenTypeResetPassword, expires, token.Extra{})
 }
 
-func (s *TokenServiceImpl) GenerateVerifyEmailToken(ctx context.Context, userID string) (*domain.Token, error) {
+func (s *TokenServiceImpl) GenerateVerifyEmailToken(ctx context.Context, user *domain.User) (*domain.Token, error) {
+	if user == nil || user.Email == "" {
+		return nil, myerrors.ErrInvalidTokenUserID
+	}
+
 	expires := time.Now().UTC().Add(s.Conf.JWT.VerifyEmailExpire)
-	return s.issueAndSave(ctx, userID, domain.TokenTypeVerifyEmail, expires)
+	return s.issueAndSave(
+		ctx, user.ID.String(), domain.TokenTypeVerifyEmail, expires, token.Extra{Email: user.Email},
+	)
 }
 
 // issueAndSave signs a token, replaces any previous token of the same type for the user,
 // and stores only its SHA-256 hash. The returned Token carries the raw value for the caller.
 func (s *TokenServiceImpl) issueAndSave(
-	ctx context.Context, userID string, tokenType domain.TokenType, expires time.Time,
+	ctx context.Context, userID string, tokenType domain.TokenType, expires time.Time, extra token.Extra,
 ) (*domain.Token, error) {
 	userUUID, err := uuid.Parse(userID)
 	if err != nil {
 		return nil, myerrors.ErrInvalidTokenUserID
 	}
 
-	rawToken, err := token.Sign(userID, tokenType.String(), expires, s.Conf.JWT.Secret)
+	rawToken, err := token.SignWith(userID, tokenType.String(), expires, s.Conf.JWT.Secret, extra)
 	if err != nil {
 		golog.Error("Error signing token", err)
 		return nil, myerrors.ErrGenerateTokenFailed

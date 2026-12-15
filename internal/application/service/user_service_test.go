@@ -970,3 +970,34 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_RevokeErrorFailsSignIn() {
 	s.ErrorIs(err, myerrors.ErrDeleteAllTokenFailed)
 	s.Nil(result)
 }
+
+func (s *userServiceTestSuite) TestMarkEmailVerified_UsesBoundEmail() {
+	s.mockUserRepo.EXPECT().MarkEmailVerified(s.ctx, s.testUUID.String(), "a@example.com").Return(nil)
+	s.NoError(s.userService.MarkEmailVerified(s.ctx, s.testUUID.String(), "a@example.com"))
+}
+
+func (s *userServiceTestSuite) TestMarkEmailVerified_EmailChangedIsInvalidToken() {
+	s.mockUserRepo.EXPECT().MarkEmailVerified(s.ctx, s.testUUID.String(), "old@example.com").
+		Return(myerrors.ErrUserNotFound)
+	s.ErrorIs(s.userService.MarkEmailVerified(s.ctx, s.testUUID.String(), "old@example.com"), myerrors.ErrInvalidToken)
+}
+
+// Tokens issued before this change carry no email: they cannot verify anything.
+func (s *userServiceTestSuite) TestMarkEmailVerified_NoEmailClaimIsInvalidToken() {
+	s.ErrorIs(s.userService.MarkEmailVerified(s.ctx, s.testUUID.String(), ""), myerrors.ErrInvalidToken)
+}
+
+func (s *userServiceTestSuite) TestCreateGoogleUser_TakeoverReturnsBumpedTokenVersion() {
+	req := &model.CreateGoogleUserRequest{Name: "G", Email: "owner@example.com", VerifiedEmail: true}
+	existing := &domain.User{ID: s.testUUID, Email: req.Email, Password: s.hashedPass, TokenVersion: 2}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().GetByEmail(s.ctx, req.Email).Return(existing, nil)
+	s.mockUserRepo.EXPECT().TakeOverUnverified(s.ctx, s.testUUID.String()).Return(nil)
+	s.mockTokenRepo.EXPECT().DeleteAll(s.ctx, s.testUUID.String()).Return(nil)
+
+	result, err := s.userService.CreateGoogleUser(s.ctx, req)
+
+	s.Require().NoError(err)
+	s.Equal(3, result.TokenVersion, "tokens for the new owner must match the bumped version")
+}

@@ -336,3 +336,45 @@ func (s *userRepositoryTestSuite) TestTakeOverUnverified() {
 	s.ErrorIs(s.repo.TakeOverUnverified(s.ctx, created.ID.String()), myerrors.ErrUserNotFound)
 	s.ErrorIs(s.repo.TakeOverUnverified(s.ctx, uuid.NewString()), myerrors.ErrUserNotFound)
 }
+
+func (s *userRepositoryTestSuite) tokenVersion(id uuid.UUID) int {
+	got, err := s.repo.GetByID(s.ctx, id.String())
+	s.Require().NoError(err)
+	return got.TokenVersion
+}
+
+func (s *userRepositoryTestSuite) TestTakeOverUnverified_BumpsTokenVersion() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Squatter", "victim@example.com", "attacker-pass", "user"))
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.repo.TakeOverUnverified(s.ctx, created.ID.String()))
+	s.Equal(1, s.tokenVersion(created.ID))
+}
+
+func (s *userRepositoryTestSuite) TestUpdatePassOrVerify_PasswordBumpsTokenVersion() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Alice", "alice@example.com", "pass1", "user"))
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.repo.UpdatePassOrVerify(s.ctx, &domain.User{VerifiedEmail: true}, created.ID.String()))
+	s.Equal(0, s.tokenVersion(created.ID), "verifying an email keeps sessions")
+
+	s.Require().NoError(s.repo.UpdatePassOrVerify(s.ctx, &domain.User{Password: "new-hash"}, created.ID.String()))
+	s.Equal(1, s.tokenVersion(created.ID), "a new password ends sessions")
+
+	s.ErrorIs(s.repo.UpdatePassOrVerify(s.ctx, &domain.User{}, created.ID.String()), myerrors.ErrInvalidRequest)
+}
+
+func (s *userRepositoryTestSuite) TestMarkEmailVerified_OnlyForBoundEmail() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Alice", "alice@example.com", "pass1", "user"))
+	s.Require().NoError(err)
+
+	s.ErrorIs(s.repo.MarkEmailVerified(s.ctx, created.ID.String(), "other@example.com"), myerrors.ErrUserNotFound)
+	got, err := s.repo.GetByID(s.ctx, created.ID.String())
+	s.Require().NoError(err)
+	s.False(got.VerifiedEmail)
+
+	s.Require().NoError(s.repo.MarkEmailVerified(s.ctx, created.ID.String(), "alice@example.com"))
+	got, err = s.repo.GetByID(s.ctx, created.ID.String())
+	s.Require().NoError(err)
+	s.True(got.VerifiedEmail)
+}

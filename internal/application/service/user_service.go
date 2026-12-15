@@ -21,6 +21,9 @@ type UserService interface {
 	GetUserByEmail(ctx context.Context, email string) (*domain.User, error)
 	CreateUser(ctx context.Context, req *model.CreateUserRequest) (*domain.User, error)
 	UpdatePassOrVerify(ctx context.Context, req *model.UpdatePassOrVerifyRequest, id string) error
+	// MarkEmailVerified verifies the account only if its email is still email,
+	// the address the verification link was sent to. Otherwise ErrInvalidToken.
+	MarkEmailVerified(ctx context.Context, id, email string) error
 	UpdateUser(ctx context.Context, req *model.UpdateUserRequest) (*domain.User, error)
 	DeleteUser(ctx context.Context, id string) error
 	CreateGoogleUser(ctx context.Context, req *model.CreateGoogleUserRequest) (*domain.User, error)
@@ -163,6 +166,19 @@ func (u *UserServiceImpl) UpdatePassOrVerify(
 	return nil
 }
 
+func (u *UserServiceImpl) MarkEmailVerified(ctx context.Context, id, email string) error {
+	if email == "" {
+		return myerrors.ErrInvalidToken
+	}
+
+	err := u.UserRepository.MarkEmailVerified(ctx, id, email)
+	if errors.Is(err, myerrors.ErrUserNotFound) {
+		// The email changed after the link was sent, or the account is gone.
+		return myerrors.ErrInvalidToken
+	}
+	return err
+}
+
 func (u *UserServiceImpl) DeleteUser(ctx context.Context, id string) error {
 	err := u.UserRepository.Delete(ctx, id)
 	if err != nil {
@@ -214,6 +230,7 @@ func (u *UserServiceImpl) CreateGoogleUser(
 		}
 		userFromDB.VerifiedEmail = true
 		userFromDB.Password = ""
+		userFromDB.TokenVersion++ // matches the bump in TakeOverUnverified
 	}
 
 	return userFromDB, nil

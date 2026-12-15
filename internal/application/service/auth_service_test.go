@@ -7,12 +7,14 @@ import (
 	"app/internal/domain"
 	"app/internal/domain/myerrors"
 	"app/internal/pkg/crypto"
+	"app/internal/pkg/token"
 	mockValidator "app/internal/pkg/validator/mocks"
 	"context"
 	"errors"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 	"go.uber.org/mock/gomock"
@@ -366,7 +368,7 @@ func (s *authServiceTestSuite) TestRefreshAuth_Success() {
 		Return(testUser, nil)
 
 	s.mockTokenSvc.EXPECT().
-		GenerateAccessToken(s.ctx, testUser.ID.String()).
+		GenerateAccessToken(s.ctx, testUser).
 		Return(newAccessToken, nil)
 
 	result, err := s.authService.RefreshAuth(s.ctx, req)
@@ -460,7 +462,7 @@ func (s *authServiceTestSuite) TestRefreshAuth_GenerateAccessTokenError() {
 		Return(testUser, nil)
 
 	s.mockTokenSvc.EXPECT().
-		GenerateAccessToken(s.ctx, testUser.ID.String()).
+		GenerateAccessToken(s.ctx, testUser).
 		Return(nil, myerrors.ErrGenerateTokenFailed)
 
 	result, err := s.authService.RefreshAuth(s.ctx, req)
@@ -478,7 +480,7 @@ func (s *authServiceTestSuite) TestResetPassword_Success() {
 
 	gomock.InOrder(
 		s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil),
-		s.mockTokenSvc.EXPECT().ConsumeToken(s.ctx, req.Token, domain.TokenTypeResetPassword).Return(userID, nil),
+		s.mockTokenSvc.EXPECT().ConsumeToken(s.ctx, req.Token, domain.TokenTypeResetPassword).Return(claimsFor(userID, ""), nil),
 		s.mockUserSvc.EXPECT().
 			UpdatePassOrVerify(s.ctx, &model.UpdatePassOrVerifyRequest{Password: req.Password}, userID).
 			Return(nil),
@@ -501,7 +503,7 @@ func (s *authServiceTestSuite) TestResetPassword_InvalidOrUsedToken() {
 	req := &model.ResetPasswordRequest{Token: "used-token", Password: "NewPassw0rd!"}
 	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
 	s.mockTokenSvc.EXPECT().ConsumeToken(s.ctx, req.Token, domain.TokenTypeResetPassword).
-		Return("", myerrors.ErrInvalidToken)
+		Return(nil, myerrors.ErrInvalidToken)
 
 	s.ErrorIs(s.authService.ResetPassword(s.ctx, req), myerrors.ErrInvalidToken)
 }
@@ -510,7 +512,7 @@ func (s *authServiceTestSuite) TestResetPassword_UpdatePassError() {
 	req := &model.ResetPasswordRequest{Token: "reset-token", Password: "NewPassw0rd!"}
 	userID := s.testUUID.String()
 	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
-	s.mockTokenSvc.EXPECT().ConsumeToken(s.ctx, req.Token, domain.TokenTypeResetPassword).Return(userID, nil)
+	s.mockTokenSvc.EXPECT().ConsumeToken(s.ctx, req.Token, domain.TokenTypeResetPassword).Return(claimsFor(userID, ""), nil)
 	s.mockUserSvc.EXPECT().UpdatePassOrVerify(s.ctx, gomock.Any(), userID).Return(myerrors.ErrUserNotFound)
 
 	s.ErrorIs(s.authService.ResetPassword(s.ctx, req), myerrors.ErrUserNotFound)
@@ -520,7 +522,7 @@ func (s *authServiceTestSuite) TestResetPassword_RevokeSessionsError() {
 	req := &model.ResetPasswordRequest{Token: "reset-token", Password: "NewPassw0rd!"}
 	userID := s.testUUID.String()
 	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
-	s.mockTokenSvc.EXPECT().ConsumeToken(s.ctx, req.Token, domain.TokenTypeResetPassword).Return(userID, nil)
+	s.mockTokenSvc.EXPECT().ConsumeToken(s.ctx, req.Token, domain.TokenTypeResetPassword).Return(claimsFor(userID, ""), nil)
 	s.mockUserSvc.EXPECT().UpdatePassOrVerify(s.ctx, gomock.Any(), userID).Return(nil)
 	s.mockTokenSvc.EXPECT().DeleteAllToken(s.ctx, userID).Return(myerrors.ErrDeleteAllTokenFailed)
 
@@ -536,10 +538,10 @@ func (s *authServiceTestSuite) TestVerifyEmail_MarksUserVerified() {
 
 	gomock.InOrder(
 		s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil),
-		s.mockTokenSvc.EXPECT().ConsumeToken(s.ctx, req.Token, domain.TokenTypeVerifyEmail).Return(userID, nil),
-		s.mockUserSvc.EXPECT().
-			UpdatePassOrVerify(s.ctx, &model.UpdatePassOrVerifyRequest{VerifiedEmail: true}, userID).
-			Return(nil),
+		s.mockTokenSvc.EXPECT().ConsumeToken(s.ctx, req.Token, domain.TokenTypeVerifyEmail).
+			Return(claimsFor(userID, "a@example.com"), nil),
+		// Only the address the link was sent to may be marked verified.
+		s.mockUserSvc.EXPECT().MarkEmailVerified(s.ctx, userID, "a@example.com").Return(nil),
 	)
 
 	s.NoError(s.authService.VerifyEmail(s.ctx, req))
@@ -557,17 +559,23 @@ func (s *authServiceTestSuite) TestVerifyEmail_InvalidOrUsedToken() {
 	req := &model.VerifyEmailRequest{Token: "used-token"}
 	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
 	s.mockTokenSvc.EXPECT().ConsumeToken(s.ctx, req.Token, domain.TokenTypeVerifyEmail).
-		Return("", myerrors.ErrInvalidToken)
+		Return(nil, myerrors.ErrInvalidToken)
 
 	s.ErrorIs(s.authService.VerifyEmail(s.ctx, req), myerrors.ErrInvalidToken)
 }
 
-func (s *authServiceTestSuite) TestVerifyEmail_UserGone() {
+// Regression: a link sent before an email change used to verify the new address.
+func (s *authServiceTestSuite) TestVerifyEmail_EmailChangedSinceLinkWasSent() {
 	req := &model.VerifyEmailRequest{Token: "verify-token"}
 	userID := s.testUUID.String()
 	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
-	s.mockTokenSvc.EXPECT().ConsumeToken(s.ctx, req.Token, domain.TokenTypeVerifyEmail).Return(userID, nil)
-	s.mockUserSvc.EXPECT().UpdatePassOrVerify(s.ctx, gomock.Any(), userID).Return(myerrors.ErrUserNotFound)
+	s.mockTokenSvc.EXPECT().ConsumeToken(s.ctx, req.Token, domain.TokenTypeVerifyEmail).
+		Return(claimsFor(userID, "old@example.com"), nil)
+	s.mockUserSvc.EXPECT().MarkEmailVerified(s.ctx, userID, "old@example.com").Return(myerrors.ErrInvalidToken)
 
-	s.ErrorIs(s.authService.VerifyEmail(s.ctx, req), myerrors.ErrUserNotFound)
+	s.ErrorIs(s.authService.VerifyEmail(s.ctx, req), myerrors.ErrInvalidToken)
+}
+
+func claimsFor(userID, email string) *token.Claims {
+	return &token.Claims{Email: email, RegisteredClaims: jwt.RegisteredClaims{Subject: userID}}
 }

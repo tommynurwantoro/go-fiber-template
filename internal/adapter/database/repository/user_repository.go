@@ -136,7 +136,20 @@ func (r *UserRepositoryImpl) Update(ctx context.Context, user *domain.User) (*do
 }
 
 func (r *UserRepositoryImpl) UpdatePassOrVerify(ctx context.Context, user *domain.User, id string) error {
-	result := r.DB.GetDB().WithContext(ctx).Where("id = ?", id).Updates(user)
+	fields := map[string]any{}
+	if user.Password != "" {
+		fields["password"] = user.Password
+		// A new password ends every session, including stateless access tokens.
+		fields["token_version"] = gorm.Expr("token_version + 1")
+	}
+	if user.VerifiedEmail {
+		fields["verified_email"] = true
+	}
+	if len(fields) == 0 {
+		return myerrors.ErrInvalidRequest
+	}
+
+	result := r.DB.GetDB().WithContext(ctx).Model(&domain.User{}).Where("id = ?", id).Updates(fields)
 	if result.Error != nil {
 		golog.Error("Error updating user password or verified email", result.Error)
 		return myerrors.ErrUpdatePassOrVerifyFailed
@@ -153,9 +166,30 @@ func (r *UserRepositoryImpl) TakeOverUnverified(ctx context.Context, id string) 
 	result := r.DB.GetDB().WithContext(ctx).
 		Model(&domain.User{}).
 		Where("id = ? AND verified_email = ?", id, false).
-		Updates(map[string]any{"password": "", "verified_email": true})
+		Updates(map[string]any{
+			"password":       "",
+			"verified_email": true,
+			"token_version":  gorm.Expr("token_version + 1"),
+		})
 	if result.Error != nil {
 		golog.Error("Error taking over unverified user", result.Error)
+		return myerrors.ErrUpdatePassOrVerifyFailed
+	}
+
+	if result.RowsAffected == 0 {
+		return myerrors.ErrUserNotFound
+	}
+
+	return nil
+}
+
+func (r *UserRepositoryImpl) MarkEmailVerified(ctx context.Context, id, email string) error {
+	result := r.DB.GetDB().WithContext(ctx).
+		Model(&domain.User{}).
+		Where("id = ? AND email = ?", id, email).
+		Update("verified_email", true)
+	if result.Error != nil {
+		golog.Error("Error marking email verified", result.Error)
 		return myerrors.ErrUpdatePassOrVerifyFailed
 	}
 

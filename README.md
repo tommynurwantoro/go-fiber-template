@@ -191,6 +191,8 @@ environment: ""  # production || development
 http:
   host: "0.0.0.0"
   port: 8888
+  proxy_header: ""     # e.g. X-Forwarded-For when behind a load balancer
+  trusted_proxies: []  # your proxies' IPs/CIDRs; required with proxy_header
 
 database:
   host: ""

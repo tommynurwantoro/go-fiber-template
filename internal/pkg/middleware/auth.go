@@ -32,10 +32,11 @@ func (a *AuthImpl) JWTAuth(requiredRights ...string) fiber.Handler {
 			return myerrors.ErrInvalidToken
 		}
 
-		userID, err := token.VerifyToken(rawToken, a.Conf.JWT.Secret, domain.TokenTypeAccess.String())
+		claims, err := token.Parse(rawToken, a.Conf.JWT.Secret, domain.TokenTypeAccess.String())
 		if err != nil {
 			return myerrors.ErrInvalidToken
 		}
+		userID := claims.Subject
 
 		user, err := a.UserService.GetUserByID(c.UserContext(), userID)
 		if err != nil {
@@ -45,6 +46,11 @@ func (a *AuthImpl) JWTAuth(requiredRights ...string) fiber.Handler {
 			}
 			golog.Error("Error getting user by id", err)
 			return myerrors.ErrGetUserFailed
+		}
+
+		// Issued before a password reset or account takeover signed the user out.
+		if claims.Version != user.TokenVersion {
+			return myerrors.ErrInvalidToken
 		}
 
 		c.Locals("user", user)

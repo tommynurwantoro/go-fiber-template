@@ -66,6 +66,11 @@ func (s *tokenServiceTestSuite) TearDownTest() {
 	s.mockCtrl.Finish()
 }
 
+// user is the account the generators are called with.
+func (s *tokenServiceTestSuite) user() *domain.User {
+	return &domain.User{ID: s.testUUID, Email: "user@example.com", TokenVersion: 4}
+}
+
 func (s *tokenServiceTestSuite) sign(tokenType domain.TokenType, expires time.Time) string {
 	tok, err := token.Sign(s.testUUID.String(), tokenType.String(), expires, s.testSecret)
 	s.Require().NoError(err)
@@ -148,9 +153,9 @@ func (s *tokenServiceTestSuite) TestConsumeToken_DeletesByHashAndReturnsUser() {
 		DeleteByTokenAndUserID(s.ctx, domain.TokenTypeResetPassword, crypto.HashToken(raw), s.testUUID.String()).
 		Return(nil)
 
-	userID, err := s.tokenService.ConsumeToken(s.ctx, raw, domain.TokenTypeResetPassword)
-	s.NoError(err)
-	s.Equal(s.testUUID.String(), userID)
+	claims, err := s.tokenService.ConsumeToken(s.ctx, raw, domain.TokenTypeResetPassword)
+	s.Require().NoError(err)
+	s.Equal(s.testUUID.String(), claims.Subject)
 }
 
 func (s *tokenServiceTestSuite) TestConsumeToken_AlreadyUsedIsUnauthorized() {
@@ -192,14 +197,15 @@ func (s *tokenServiceTestSuite) TestGenerateAuthTokens_StoresHashReturnsRaw() {
 			return echoCreate(ctx, t)
 		})
 
-	access, refresh, err := s.tokenService.GenerateAuthTokens(s.ctx, s.testUUID.String())
+	access, refresh, err := s.tokenService.GenerateAuthTokens(s.ctx, s.user())
 	s.Require().NoError(err)
 
-	userID, err := token.VerifyToken(access.Token, s.testSecret, domain.TokenTypeAccess.String())
-	s.NoError(err)
-	s.Equal(s.testUUID.String(), userID)
+	accessClaims, err := token.Parse(access.Token, s.testSecret, domain.TokenTypeAccess.String())
+	s.Require().NoError(err)
+	s.Equal(s.testUUID.String(), accessClaims.Subject)
+	s.Equal(4, accessClaims.Version, "access token carries the user's token version")
 
-	userID, err = token.VerifyToken(refresh.Token, s.testSecret, domain.TokenTypeRefresh.String())
+	userID, err := token.VerifyToken(refresh.Token, s.testSecret, domain.TokenTypeRefresh.String())
 	s.NoError(err)
 	s.Equal(s.testUUID.String(), userID)
 
@@ -212,7 +218,7 @@ func (s *tokenServiceTestSuite) TestGenerateAuthTokens_StoresHashReturnsRaw() {
 func (s *tokenServiceTestSuite) TestGenerateAuthTokens_DeleteOldTokenError() {
 	s.mockTokenRepo.EXPECT().Delete(gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("db down"))
 
-	_, _, err := s.tokenService.GenerateAuthTokens(s.ctx, s.testUUID.String())
+	_, _, err := s.tokenService.GenerateAuthTokens(s.ctx, s.user())
 	s.ErrorIs(err, myerrors.ErrDeleteTokenFailed)
 }
 
@@ -220,12 +226,15 @@ func (s *tokenServiceTestSuite) TestGenerateAuthTokens_CreateTokenError() {
 	s.mockTokenRepo.EXPECT().Delete(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 	s.mockTokenRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil, myerrors.ErrSaveTokenFailed)
 
-	_, _, err := s.tokenService.GenerateAuthTokens(s.ctx, s.testUUID.String())
+	_, _, err := s.tokenService.GenerateAuthTokens(s.ctx, s.user())
 	s.ErrorIs(err, myerrors.ErrSaveTokenFailed)
 }
 
 func (s *tokenServiceTestSuite) TestGenerateAccessToken_InvalidUserID() {
-	_, err := s.tokenService.GenerateAccessToken(s.ctx, "not-a-uuid")
+	_, err := s.tokenService.GenerateAccessToken(s.ctx, &domain.User{})
+	s.ErrorIs(err, myerrors.ErrInvalidTokenUserID)
+
+	_, err = s.tokenService.GenerateAccessToken(s.ctx, nil)
 	s.ErrorIs(err, myerrors.ErrInvalidTokenUserID)
 }
 
@@ -271,10 +280,27 @@ func (s *tokenServiceTestSuite) TestGenerateVerifyEmailToken_Success() {
 	s.mockTokenRepo.EXPECT().Delete(s.ctx, domain.TokenTypeVerifyEmail, s.testUUID.String()).Return(nil)
 	s.mockTokenRepo.EXPECT().Create(s.ctx, gomock.Any()).DoAndReturn(echoCreate)
 
-	got, err := s.tokenService.GenerateVerifyEmailToken(s.ctx, s.testUUID.String())
+	got, err := s.tokenService.GenerateVerifyEmailToken(s.ctx, s.user())
 	s.Require().NoError(err)
 	s.WithinDuration(time.Now().Add(24*time.Hour), got.Expires, time.Minute)
 
-	_, err = token.VerifyToken(got.Token, s.testSecret, domain.TokenTypeVerifyEmail.String())
-	s.NoError(err)
+	claims, err := token.Parse(got.Token, s.testSecret, domain.TokenTypeVerifyEmail.String())
+	s.Require().NoError(err)
+	s.Equal("user@example.com", claims.Email, "token is bound to the address it is sent to")
+}
+
+func (s *tokenServiceTestSuite) TestGenerateVerifyEmailToken_RequiresEmail() {
+	_, err := s.tokenService.GenerateVerifyEmailToken(s.ctx, &domain.User{ID: s.testUUID})
+	s.ErrorIs(err, myerrors.ErrInvalidTokenUserID)
+}
+
+func (s *tokenServiceTestSuite) TestConsumeToken_ReturnsBoundEmail() {
+	raw, err := token.SignWith(s.testUUID.String(), domain.TokenTypeVerifyEmail.String(),
+		time.Now().Add(time.Hour), s.testSecret, token.Extra{Email: "a@example.com"})
+	s.Require().NoError(err)
+	s.mockTokenRepo.EXPECT().DeleteByTokenAndUserID(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+
+	claims, err := s.tokenService.ConsumeToken(s.ctx, raw, domain.TokenTypeVerifyEmail)
+	s.Require().NoError(err)
+	s.Equal("a@example.com", claims.Email)
 }

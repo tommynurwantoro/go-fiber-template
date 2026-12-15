@@ -148,13 +148,14 @@ func TestGoogleCallback_ProviderFailureIsGeneric(t *testing.T) {
 
 func TestGoogleCallback_Success(t *testing.T) {
 	d := newDeps(t)
-	userID := uuid.New()
+	googleUser := &domain.User{ID: uuid.New(), TokenVersion: 3}
 	d.google.EXPECT().GetUserInfo(gomock.Any(), "c").
 		Return(&oauth.GoogleUserInfo{Email: "g@example.com", Name: "G", VerifiedEmail: true}, nil)
 	d.users.EXPECT().CreateGoogleUser(gomock.Any(), &model.CreateGoogleUserRequest{
 		Name: "G", Email: "g@example.com", VerifiedEmail: true,
-	}).Return(&domain.User{ID: userID}, nil)
-	d.tokens.EXPECT().GenerateAuthTokens(gomock.Any(), userID.String()).Return(
+	}).Return(googleUser, nil)
+	// Tokens are issued for the user CreateGoogleUser returned (it carries the token version).
+	d.tokens.EXPECT().GenerateAuthTokens(gomock.Any(), googleUser).Return(
 		&domain.Token{Token: "a", Expires: time.Now()}, &domain.Token{Token: "r", Expires: time.Now()}, nil,
 	)
 
@@ -163,6 +164,30 @@ func TestGoogleCallback_Success(t *testing.T) {
 	resp, _ := do(t, newApp(d, nil), req)
 
 	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
+}
+
+// Regression: ClearCookie sent no Path, so the browser kept the Path=/ state cookie
+// and the same state could be replayed for its whole lifetime.
+func TestGoogleCallback_DeletesStateCookieOnTheSamePath(t *testing.T) {
+	for name, query := range map[string]string{
+		"rejected": "/auth/google-callback?code=c&state=wrong",
+		"accepted": "/auth/google-callback?code=c&state=s1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDeps(t)
+			if name == "accepted" {
+				d.google.EXPECT().GetUserInfo(gomock.Any(), "c").Return(nil, errors.New("stop here"))
+			}
+			req := httptest.NewRequest(http.MethodGet, query, nil)
+			req.AddCookie(&http.Cookie{Name: "oauth_state", Value: "s1"})
+			resp, _ := do(t, newApp(d, nil), req)
+
+			cookie := strings.ToLower(resp.Header.Get(fiber.HeaderSetCookie))
+			assert.Contains(t, cookie, "oauth_state=;")
+			assert.Contains(t, cookie, "max-age=0")
+			assert.Contains(t, cookie, "path=/;")
+		})
+	}
 }
 
 // ==================== Forgot password ====================
@@ -192,7 +217,7 @@ func TestForgotPassword_SameResponseForUnknownEmail(t *testing.T) {
 func TestSendVerificationEmail_UsesUserEmail(t *testing.T) {
 	d := newDeps(t)
 	user := &domain.User{ID: uuid.New(), Email: "me@example.com"}
-	d.tokens.EXPECT().GenerateVerifyEmailToken(gomock.Any(), user.ID.String()).Return(&domain.Token{Token: "v"}, nil)
+	d.tokens.EXPECT().GenerateVerifyEmailToken(gomock.Any(), user).Return(&domain.Token{Token: "v"}, nil)
 	d.email.EXPECT().SendVerificationEmail("me@example.com", "v").Return(nil)
 
 	resp, _ := do(t, newApp(d, user), httptest.NewRequest(http.MethodPost, "/auth/send-verification-email", nil))

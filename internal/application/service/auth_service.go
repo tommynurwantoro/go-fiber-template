@@ -98,7 +98,7 @@ func (s *AuthServiceImpl) RefreshAuth(ctx context.Context, req *model.RefreshTok
 		return nil, err
 	}
 
-	accessToken, err := s.TokenService.GenerateAccessToken(ctx, user.ID.String())
+	accessToken, err := s.TokenService.GenerateAccessToken(ctx, user)
 	if err != nil {
 		return nil, err
 	}
@@ -111,18 +111,20 @@ func (s *AuthServiceImpl) ResetPassword(ctx context.Context, req *model.ResetPas
 		return err
 	}
 
-	userID, err := s.TokenService.ConsumeToken(ctx, req.Token, domain.TokenTypeResetPassword)
+	claims, err := s.TokenService.ConsumeToken(ctx, req.Token, domain.TokenTypeResetPassword)
 	if err != nil {
 		return err
 	}
+	userID := claims.Subject
 
+	// Setting a password bumps the user's token version, which invalidates every
+	// access token; deleting the stored tokens ends refresh sessions too.
 	if errUpdate := s.UserService.UpdatePassOrVerify(ctx, &model.UpdatePassOrVerifyRequest{
 		Password: req.Password,
 	}, userID); errUpdate != nil {
 		return errUpdate
 	}
 
-	// A password reset ends every existing session.
 	return s.TokenService.DeleteAllToken(ctx, userID)
 }
 
@@ -131,12 +133,11 @@ func (s *AuthServiceImpl) VerifyEmail(ctx context.Context, req *model.VerifyEmai
 		return err
 	}
 
-	userID, err := s.TokenService.ConsumeToken(ctx, req.Token, domain.TokenTypeVerifyEmail)
+	claims, err := s.TokenService.ConsumeToken(ctx, req.Token, domain.TokenTypeVerifyEmail)
 	if err != nil {
 		return err
 	}
 
-	return s.UserService.UpdatePassOrVerify(ctx, &model.UpdatePassOrVerifyRequest{
-		VerifiedEmail: true,
-	}, userID)
+	// Verifies the address the link was sent to, not whatever the account holds now.
+	return s.UserService.MarkEmailVerified(ctx, claims.Subject, claims.Email)
 }
