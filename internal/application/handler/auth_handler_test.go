@@ -82,6 +82,7 @@ func newApp(d *handlerDeps, currentUser *domain.User) *fiber.App {
 	}
 	app.Get("/auth/google", authH.GoogleLogin)
 	app.Get("/auth/google-callback", authH.GoogleCallback)
+	app.Post("/auth/register", authH.Register)
 	app.Post("/auth/forgot-password", authH.ForgotPassword)
 	app.Post("/auth/send-verification-email", withUser, authH.SendVerificationEmail)
 	app.Patch("/v1/users/:userId", withUser, userH.UpdateUser)
@@ -203,6 +204,58 @@ func TestGoogleCallback_DeletesStateCookieOnTheSamePath(t *testing.T) {
 			assert.Contains(t, cookie, "path=/;")
 		})
 	}
+}
+
+// ==================== Register ====================
+
+const registerBody = `{"name":"A","email":"a@example.com","password":"Passw0rd!"}`
+
+// Regression: register answered 409 for a taken email, so it revealed which
+// addresses have accounts even though login and forgot-password hide it.
+func TestRegister_SameResponseForNewAndExistingEmail(t *testing.T) {
+	fresh := newDeps(t)
+	user := &domain.User{ID: uuid.New(), Email: "a@example.com"}
+	fresh.auth.EXPECT().Register(gomock.Any(), gomock.Any()).Return(user, nil)
+	freshResp, freshBody := do(t, newApp(fresh, nil), jsonReq(http.MethodPost, "/auth/register", registerBody))
+
+	taken := newDeps(t)
+	taken.auth.EXPECT().Register(gomock.Any(), gomock.Any()).Return(nil, myerrors.ErrEmailAlreadyInUse)
+	takenResp, takenBody := do(t, newApp(taken, nil), jsonReq(http.MethodPost, "/auth/register", registerBody))
+
+	assert.Equal(t, fiber.StatusAccepted, freshResp.StatusCode)
+	assert.Equal(t, freshResp.StatusCode, takenResp.StatusCode)
+	assert.Equal(t, freshBody, takenBody)
+
+	// After the response: the new account gets a verification email...
+	fresh.tokens.EXPECT().GenerateVerifyEmailToken(gomock.Any(), user).Return(&domain.Token{Token: "v"}, nil)
+	fresh.email.EXPECT().SendVerificationEmail("a@example.com", "v").Return(nil)
+	fresh.flush()
+
+	// ...and the existing owner is told, with a reset link.
+	taken.tokens.EXPECT().GenerateResetPasswordToken(gomock.Any(), &model.ForgotPasswordRequest{Email: "a@example.com"}).
+		Return(&domain.Token{Token: "r"}, nil)
+	taken.email.EXPECT().SendAccountExistsEmail("a@example.com", "r").Return(nil)
+	taken.flush()
+}
+
+// The account-exists email shares the reset cooldown, so registering someone
+// else's address over and over cannot flood their inbox.
+func TestRegister_ExistingEmailWithinCooldownSendsNothing(t *testing.T) {
+	d := newDeps(t)
+	d.auth.EXPECT().Register(gomock.Any(), gomock.Any()).Return(nil, myerrors.ErrEmailAlreadyInUse)
+	resp, _ := do(t, newApp(d, nil), jsonReq(http.MethodPost, "/auth/register", registerBody))
+	assert.Equal(t, fiber.StatusAccepted, resp.StatusCode)
+
+	d.tokens.EXPECT().GenerateResetPasswordToken(gomock.Any(), gomock.Any()).Return(nil, myerrors.ErrResetPasswordCooldown)
+	d.flush() // no SendAccountExistsEmail expected
+}
+
+func TestRegister_OtherErrorsAreReturned(t *testing.T) {
+	d := newDeps(t)
+	d.auth.EXPECT().Register(gomock.Any(), gomock.Any()).Return(nil, myerrors.ErrInvalidRequest)
+	resp, _ := do(t, newApp(d, nil), jsonReq(http.MethodPost, "/auth/register", registerBody))
+	assert.Equal(t, fiber.StatusBadRequest, resp.StatusCode)
+	assert.Empty(t, d.pending)
 }
 
 // ==================== Forgot password ====================

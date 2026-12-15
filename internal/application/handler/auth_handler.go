@@ -65,14 +65,14 @@ type AuthHandlerImpl struct {
 
 // @Tags         Auth
 // @Summary      Register as user
-// @Description  Create a new user account. Returns user data and auth tokens on success.
+// @Description  Create a new user account, then log in with POST /auth/login. The response is the same whether or not the email is already registered, so it cannot be used to discover accounts: a new address gets a verification email, an existing one gets an "account exists" email with a reset-password link.
 // @Accept       json
 // @Produce      json
 // @Param        request  body  model.RegisterRequest  true  "Request body (name, email, password with strong-password validation)"
 // @Router       /auth/register [post]
-// @Success      201  {object}  model.RegisterResponse
+// @Success      202  {object}  model.SuccessMessageAPIResponse
 // @Failure      400  {object}  model.ErrorInvalidRequest  "Invalid request body or validation failed"
-// @Failure      409  {object}  model.ErrorDuplicateEmail  "Email already taken"
+// @Failure      429  {object}  model.ErrorTooManyRequests  "Too many requests from this client"
 func (a *AuthHandlerImpl) Register(c *fiber.Ctx) error {
 	req := new(model.RegisterRequest)
 
@@ -81,27 +81,56 @@ func (a *AuthHandlerImpl) Register(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "Invalid request body")
 	}
 
-	user, err := a.AuthService.Register(c.UserContext(), req)
-	if err != nil {
+	// Both outcomes hash the password and attempt the insert, so they take the same
+	// time; the emails go out after the response.
+	ctx := c.UserContext()
+	user, err := a.AuthService.Register(ctx, req)
+	alreadyRegistered := errors.Is(err, myerrors.ErrEmailAlreadyInUse)
+	if err != nil && !alreadyRegistered {
 		return err
 	}
 
-	accessToken, refreshToken, err := a.TokenService.GenerateAuthTokens(c.UserContext(), user)
+	email := req.Email
+	a.runInBackground(func() {
+		bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backgroundTaskTimeout)
+		defer cancel()
+		if alreadyRegistered {
+			a.sendAccountExistsEmail(bgCtx, email)
+			return
+		}
+		a.sendVerificationEmail(bgCtx, user)
+	})
+
+	return c.Status(fiber.StatusAccepted).JSON(formatter.NewSuccessResponse(
+		formatter.Success, "Check your email to finish signing up, then log in", nil,
+	))
+}
+
+// sendAccountExistsEmail reuses the reset-password token, so it is throttled by
+// the same per-account cooldown: registering someone else's address repeatedly
+// cannot flood their inbox.
+func (a *AuthHandlerImpl) sendAccountExistsEmail(ctx context.Context, email string) {
+	resetToken, err := a.TokenService.GenerateResetPasswordToken(ctx, &model.ForgotPasswordRequest{Email: email})
 	if err != nil {
-		return err
+		if !errors.Is(err, myerrors.ErrResetPasswordCooldown) {
+			golog.Error("Error generating reset token for account-exists email", err)
+		}
+		return
 	}
-
-	resp := &model.RegisterResponse{
-		ID:                    user.ID.String(),
-		Name:                  user.Name,
-		Email:                 user.Email,
-		AccessToken:           accessToken.Token,
-		AccessTokenExpiresAt:  accessToken.Expires,
-		RefreshToken:          refreshToken.Token,
-		RefreshTokenExpiresAt: refreshToken.Expires,
+	if sendErr := a.EmailAdapter.SendAccountExistsEmail(email, resetToken.Token); sendErr != nil {
+		golog.Error("Error sending account-exists email", sendErr)
 	}
+}
 
-	return c.Status(fiber.StatusCreated).JSON(formatter.NewSuccessResponse(formatter.Success, "Register successfully", resp))
+func (a *AuthHandlerImpl) sendVerificationEmail(ctx context.Context, user *domain.User) {
+	verifyToken, err := a.TokenService.GenerateVerifyEmailToken(ctx, user)
+	if err != nil {
+		golog.Error("Error generating verify email token", err)
+		return
+	}
+	if sendErr := a.EmailAdapter.SendVerificationEmail(user.Email, verifyToken.Token); sendErr != nil {
+		golog.Error("Error sending verification email", sendErr)
+	}
 }
 
 // @Tags         Auth

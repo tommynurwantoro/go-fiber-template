@@ -276,7 +276,7 @@ const docTemplate = `{
         },
         "/auth/register": {
             "post": {
-                "description": "Create a new user account. Returns user data and auth tokens on success.",
+                "description": "Create a new user account, then log in with POST /auth/login. The response is the same whether or not the email is already registered, so it cannot be used to discover accounts: a new address gets a verification email, an existing one gets an \"account exists\" email with a reset-password link.",
                 "consumes": [
                     "application/json"
                 ],
@@ -299,10 +299,10 @@ const docTemplate = `{
                     }
                 ],
                 "responses": {
-                    "201": {
-                        "description": "Created",
+                    "202": {
+                        "description": "Accepted",
                         "schema": {
-                            "$ref": "#/definitions/model.RegisterResponse"
+                            "$ref": "#/definitions/model.SuccessMessageAPIResponse"
                         }
                     },
                     "400": {
@@ -311,10 +311,10 @@ const docTemplate = `{
                             "$ref": "#/definitions/model.ErrorInvalidRequest"
                         }
                     },
-                    "409": {
-                        "description": "Email already taken",
+                    "429": {
+                        "description": "Too many requests from this client",
                         "schema": {
-                            "$ref": "#/definitions/model.ErrorDuplicateEmail"
+                            "$ref": "#/definitions/model.ErrorTooManyRequests"
                         }
                     }
                 }
@@ -885,7 +885,7 @@ const docTemplate = `{
             "properties": {
                 "email": {
                     "type": "string",
-                    "maxLength": 50,
+                    "maxLength": 255,
                     "example": "fake@example.com"
                 },
                 "name": {
@@ -1096,7 +1096,7 @@ const docTemplate = `{
             "properties": {
                 "email": {
                     "type": "string",
-                    "maxLength": 50,
+                    "maxLength": 255,
                     "example": "fake@example.com"
                 }
             }
@@ -1210,7 +1210,7 @@ const docTemplate = `{
             "properties": {
                 "email": {
                     "type": "string",
-                    "maxLength": 50,
+                    "maxLength": 255,
                     "example": "fake@example.com"
                 },
                 "password": {
@@ -1290,7 +1290,7 @@ const docTemplate = `{
             "properties": {
                 "email": {
                     "type": "string",
-                    "maxLength": 50,
+                    "maxLength": 255,
                     "example": "fake@example.com"
                 },
                 "name": {
@@ -1303,39 +1303,6 @@ const docTemplate = `{
                     "maxLength": 72,
                     "minLength": 8,
                     "example": "Passw0rd!"
-                }
-            }
-        },
-        "model.RegisterResponse": {
-            "type": "object",
-            "properties": {
-                "access_token": {
-                    "type": "string",
-                    "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg"
-                },
-                "access_token_expires_at": {
-                    "type": "string",
-                    "example": "2024-10-07T11:56:46.618180553Z"
-                },
-                "email": {
-                    "type": "string",
-                    "example": "fake@example.com"
-                },
-                "id": {
-                    "type": "string",
-                    "example": "123e4567-e89b-12d3-a456-426614174000"
-                },
-                "name": {
-                    "type": "string",
-                    "example": "fake name"
-                },
-                "refresh_token": {
-                    "type": "string",
-                    "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg"
-                },
-                "refresh_token_expires_at": {
-                    "type": "string",
-                    "example": "2024-10-07T11:56:46.618180553Z"
                 }
             }
         },
@@ -1382,7 +1349,7 @@ const docTemplate = `{
                 },
                 "email": {
                     "type": "string",
-                    "maxLength": 50,
+                    "maxLength": 255,
                     "example": "fake@example.com"
                 },
                 "name": {

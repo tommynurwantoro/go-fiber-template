@@ -88,6 +88,30 @@ func TestPasswordsThatGetHashed_FitBcrypt(t *testing.T) {
 	}
 }
 
+// Regression: Google sign-up accepted 255-character emails while every other
+// endpoint capped them at 50, so such users could not use forgot-password (the
+// only way for a Google-only account to get a password) or log in.
+func TestEmailLimits_MatchAcrossEndpoints(t *testing.T) {
+	v := validator.NewGoValidator()
+	ctx := context.Background()
+
+	email := strings.Repeat("a", 60) + "@" + strings.Repeat("b", 40) + ".example.com" // 113 characters
+	uid := "123e4567-e89b-12d3-a456-426614174000"
+	dtos := map[string]any{
+		"register":        &model.RegisterRequest{Name: "n", Email: email, Password: "Passw0rd!"},
+		"login":           &model.LoginRequest{Email: email, Password: "x"},
+		"forgot password": &model.ForgotPasswordRequest{Email: email},
+		"create user":     &model.CreateUserRequest{Name: "n", Email: email, Password: "Passw0rd!", Role: "user"},
+		"update user":     &model.UpdateUserRequest{UserID: uid, Email: email},
+		"google user":     &model.CreateGoogleUserRequest{Name: "n", Email: email},
+	}
+	for name, dto := range dtos {
+		if err := v.Validate(ctx, dto); err != nil {
+			t.Errorf("%s rejected a %d-character email: %v", name, len(email), err)
+		}
+	}
+}
+
 func TestGetUserRequest_RejectsNonPositivePaging(t *testing.T) {
 	v := validator.NewGoValidator()
 	for _, req := range []model.GetUserRequest{
