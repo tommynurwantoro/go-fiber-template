@@ -105,6 +105,8 @@ Insufficient rights in `JWTAuth` return HTTP 403 with app code `APP07`.
 
 **Single-use tokens:** if the feature issues a one-time token (invite, magic link), store `crypto.HashToken(raw)`, never the raw JWT, and redeem it with an atomic delete like `TokenRepository.DeleteByTokenAndUserID`. See `TokenService.ConsumeToken`.
 
+**Signing a user out:** access tokens are stateless JWTs carrying `users.token_version`. Deleting stored tokens only ends refresh sessions; anything that must end every session (password change, account recovery) also bumps `token_version` in the same UPDATE, as `UserRepository.UpdatePassOrVerify` does for passwords.
+
 ## Verify
 
 Run all of these; every one must pass before reporting done:
