@@ -15,10 +15,20 @@ func getcode(err error, codeMap map[error]formatter.Status) formatter.Status {
 		}
 	}
 
+	var fiberErr *fiber.Error
+	if errors.As(err, &fiberErr) {
+		return formatter.StatusFromHTTP(fiberErr.Code)
+	}
+
 	return formatter.InternalServerError
 }
 
 func gethttpstatus(err error, statusMap map[error]int) int {
+	var fiberErr *fiber.Error
+	if errors.As(err, &fiberErr) {
+		return fiberErr.Code
+	}
+
 	for key, val := range statusMap {
 		if errors.Is(err, key) {
 			return val

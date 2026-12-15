@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
 	"github.com/tommynurwantoro/golog"
 )
 
@@ -20,20 +21,23 @@ type UserService interface {
 	GetUserByEmail(ctx context.Context, email string) (*domain.User, error)
 	CreateUser(ctx context.Context, req *model.CreateUserRequest) (*domain.User, error)
 	UpdatePassOrVerify(ctx context.Context, req *model.UpdatePassOrVerifyRequest, id string) error
+	// MarkEmailVerified verifies the account only if its email is still email,
+	// the address the verification link was sent to. Otherwise ErrInvalidToken.
+	MarkEmailVerified(ctx context.Context, id, email string) error
 	UpdateUser(ctx context.Context, req *model.UpdateUserRequest) (*domain.User, error)
 	DeleteUser(ctx context.Context, id string) error
 	CreateGoogleUser(ctx context.Context, req *model.CreateGoogleUserRequest) (*domain.User, error)
 }
 
 type UserServiceImpl struct {
-	UserRepository repository.UserRepository `inject:"userRepository"`
-	Validator      validator.Validator       `inject:"validator"`
+	UserRepository  repository.UserRepository  `inject:"userRepository"`
+	TokenRepository repository.TokenRepository `inject:"tokenRepository"`
+	Validator       validator.Validator        `inject:"validator"`
 }
 
 func (u *UserServiceImpl) GetUsers(ctx context.Context, req *model.GetUserRequest) ([]domain.User, int64, error) {
 	if err := u.Validator.Validate(ctx, req); err != nil {
-		golog.Error("Error validating get users request", err)
-		return nil, 0, myerrors.ErrInvalidRequest
+		return nil, 0, err
 	}
 
 	offset := (req.Page - 1) * req.Limit
@@ -65,8 +69,7 @@ func (u *UserServiceImpl) GetUserByEmail(ctx context.Context, email string) (*do
 
 func (u *UserServiceImpl) CreateUser(ctx context.Context, req *model.CreateUserRequest) (*domain.User, error) {
 	if err := u.Validator.Validate(ctx, req); err != nil {
-		golog.Error("Error validating create user request", err)
-		return nil, myerrors.ErrInvalidRequest
+		return nil, err
 	}
 
 	hashedPassword, err := crypto.HashPassword(req.Password)
@@ -92,12 +95,18 @@ func (u *UserServiceImpl) CreateUser(ctx context.Context, req *model.CreateUserR
 
 func (u *UserServiceImpl) UpdateUser(ctx context.Context, req *model.UpdateUserRequest) (*domain.User, error) {
 	if err := u.Validator.Validate(ctx, req); err != nil {
-		golog.Error("Error validating update user request", err)
-		return nil, myerrors.ErrInvalidRequest
+		return nil, err
 	}
 
 	if req.Email == "" && req.Name == "" && req.Password == "" {
 		return nil, myerrors.ErrInvalidRequest
+	}
+
+	editingSomeoneElse := req.ActorID != "" && req.ActorID != req.UserID
+	if (req.Email != "" || req.Password != "") && !editingSomeoneElse {
+		if err := u.checkCurrentPassword(ctx, req.UserID, req.CurrentPassword); err != nil {
+			return nil, err
+		}
 	}
 
 	if req.Password != "" {
@@ -109,7 +118,13 @@ func (u *UserServiceImpl) UpdateUser(ctx context.Context, req *model.UpdateUserR
 		req.Password = hashedPassword
 	}
 
+	userID, err := uuid.Parse(req.UserID)
+	if err != nil {
+		return nil, myerrors.ErrInvalidRequest
+	}
+
 	updateBody := &domain.User{
+		ID:       userID,
 		Name:     req.Name,
 		Password: req.Password,
 		Email:    req.Email,
@@ -120,7 +135,35 @@ func (u *UserServiceImpl) UpdateUser(ctx context.Context, req *model.UpdateUserR
 		return nil, err
 	}
 
+	if req.Password != "" {
+		// The repository bumped token_version, which already rejects every access
+		// and refresh token. Deleting the stored tokens is cleanup, so a failure
+		// here does not undo a password change that has already been saved.
+		if errRevoke := u.TokenRepository.DeleteAll(ctx, userID.String()); errRevoke != nil {
+			golog.Error("Error deleting tokens after password change", errRevoke)
+		}
+	}
+
 	return updatedUser, nil
+}
+
+// checkCurrentPassword guards changes to a user's own email or password: an access
+// token alone (which may be stolen) is not enough to take the account over.
+func (u *UserServiceImpl) checkCurrentPassword(ctx context.Context, userID, currentPassword string) error {
+	user, err := u.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if user.Password == "" {
+		return myerrors.ErrPasswordNotSet
+	}
+	if currentPassword == "" {
+		return myerrors.ErrCurrentPasswordRequired
+	}
+	if !crypto.CheckPasswordHash(currentPassword, user.Password) {
+		return myerrors.ErrWrongCurrentPassword
+	}
+	return nil
 }
 
 func (u *UserServiceImpl) UpdatePassOrVerify(
@@ -129,8 +172,7 @@ func (u *UserServiceImpl) UpdatePassOrVerify(
 	id string,
 ) error {
 	if err := u.Validator.Validate(ctx, req); err != nil {
-		golog.Error("Error validating update pass or verify request", err)
-		return myerrors.ErrInvalidRequest
+		return err
 	}
 
 	if req.Password == "" && !req.VerifiedEmail {
@@ -159,6 +201,19 @@ func (u *UserServiceImpl) UpdatePassOrVerify(
 	return nil
 }
 
+func (u *UserServiceImpl) MarkEmailVerified(ctx context.Context, id, email string) error {
+	if email == "" {
+		return myerrors.ErrInvalidToken
+	}
+
+	err := u.UserRepository.MarkEmailVerified(ctx, id, email)
+	if errors.Is(err, myerrors.ErrUserNotFound) {
+		// The email changed after the link was sent, or the account is gone.
+		return myerrors.ErrInvalidToken
+	}
+	return err
+}
+
 func (u *UserServiceImpl) DeleteUser(ctx context.Context, id string) error {
 	err := u.UserRepository.Delete(ctx, id)
 	if err != nil {
@@ -173,34 +228,47 @@ func (u *UserServiceImpl) CreateGoogleUser(
 	req *model.CreateGoogleUserRequest,
 ) (*domain.User, error) {
 	if err := u.Validator.Validate(ctx, req); err != nil {
-		golog.Error("Error validating create google user request", err)
-		return nil, myerrors.ErrInvalidRequest
+		return nil, err
+	}
+
+	// Never create or link an account from an email the provider has not verified:
+	// otherwise anyone could claim an existing account by its address.
+	if !req.VerifiedEmail {
+		return nil, myerrors.ErrProviderEmailNotVerified
 	}
 
 	userFromDB, err := u.UserRepository.GetByEmail(ctx, req.Email)
 	if err != nil {
 		if errors.Is(err, myerrors.ErrUserNotFound) {
-			newUser, createErr := u.UserRepository.Create(ctx, &domain.User{
+			return u.UserRepository.Create(ctx, &domain.User{
 				Name:          req.Name,
 				Email:         req.Email,
-				VerifiedEmail: req.VerifiedEmail,
+				Role:          "user",
+				VerifiedEmail: true,
 			})
-			if createErr != nil {
-				return nil, createErr
-			}
-
-			return newUser, nil
 		}
 
 		golog.Error("Error getting user by email", err)
 		return nil, myerrors.ErrGetUserFailed
 	}
 
-	userFromDB.VerifiedEmail = req.VerifiedEmail
-	updatedUser, err := u.UserRepository.Update(ctx, userFromDB)
-	if err != nil {
-		return nil, err
+	if !userFromDB.VerifiedEmail {
+		// Whoever registered this address never proved they own it, and Google just
+		// proved the caller does. Hand the account to the caller: clear the password
+		// and end every session, or a squatter who pre-registered it keeps access.
+		id := userFromDB.ID.String()
+		if errTakeOver := u.UserRepository.TakeOverUnverified(ctx, id); errTakeOver != nil {
+			return nil, errTakeOver
+		}
+		// TakeOverUnverified bumped token_version, which already rejects every old
+		// token; deleting the rows is cleanup and must not fail the sign-in.
+		if errRevoke := u.TokenRepository.DeleteAll(ctx, id); errRevoke != nil {
+			golog.Error("Error deleting tokens after account takeover", errRevoke)
+		}
+		userFromDB.VerifiedEmail = true
+		userFromDB.Password = ""
+		userFromDB.TokenVersion++ // matches the bump in TakeOverUnverified
 	}
 
-	return updatedUser, nil
+	return userFromDB, nil
 }

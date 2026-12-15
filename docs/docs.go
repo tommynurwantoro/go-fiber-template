@@ -21,7 +21,7 @@ const docTemplate = `{
     "paths": {
         "/auth/forgot-password": {
             "post": {
-                "description": "Send a reset password email. Requires email and current password for verification.",
+                "description": "Send a reset password email. Always returns 200 whether or not the email is registered.",
                 "consumes": [
                     "application/json"
                 ],
@@ -34,7 +34,7 @@ const docTemplate = `{
                 "summary": "Forgot password",
                 "parameters": [
                     {
-                        "description": "Request body (email, password for verification)",
+                        "description": "Request body (email)",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -54,18 +54,6 @@ const docTemplate = `{
                         "description": "Invalid request body or validation failed",
                         "schema": {
                             "$ref": "#/definitions/model.ErrorInvalidRequest"
-                        }
-                    },
-                    "401": {
-                        "description": "Invalid email or password",
-                        "schema": {
-                            "$ref": "#/definitions/model.ErrorFailedLogin"
-                        }
-                    },
-                    "404": {
-                        "description": "User not found",
-                        "schema": {
-                            "$ref": "#/definitions/model.ErrorNotFound"
                         }
                     }
                 }
@@ -145,7 +133,7 @@ const docTemplate = `{
                 "summary": "Login",
                 "parameters": [
                     {
-                        "description": "Request body (email, password with strong-password validation)",
+                        "description": "Request body (email, password)",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -288,7 +276,7 @@ const docTemplate = `{
         },
         "/auth/register": {
             "post": {
-                "description": "Create a new user account. Returns user data and auth tokens on success.",
+                "description": "Create a new user account, then log in with POST /auth/login. The response is the same whether or not the email is already registered, so it cannot be used to discover accounts: a new address gets a verification email, an existing one gets an \"account exists\" email with a reset-password link.",
                 "consumes": [
                     "application/json"
                 ],
@@ -311,10 +299,10 @@ const docTemplate = `{
                     }
                 ],
                 "responses": {
-                    "201": {
-                        "description": "Created",
+                    "202": {
+                        "description": "Accepted",
                         "schema": {
-                            "$ref": "#/definitions/model.RegisterResponse"
+                            "$ref": "#/definitions/model.SuccessMessageAPIResponse"
                         }
                     },
                     "400": {
@@ -323,10 +311,10 @@ const docTemplate = `{
                             "$ref": "#/definitions/model.ErrorInvalidRequest"
                         }
                     },
-                    "409": {
-                        "description": "Email already taken",
+                    "429": {
+                        "description": "Too many requests from this client",
                         "schema": {
-                            "$ref": "#/definitions/model.ErrorDuplicateEmail"
+                            "$ref": "#/definitions/model.ErrorTooManyRequests"
                         }
                     }
                 }
@@ -771,7 +759,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update user by ID. Users can update only their own data; admins (manageUsers) can update any user. Provide at least one of name, email, or password.",
+                "description": "Update user by ID. Users can update only their own data; admins (manageUsers) can update any user. Provide at least one of name, email, or password. Changing your own email or password also requires current_password; failed attempts are rate limited.",
                 "consumes": [
                     "application/json"
                 ],
@@ -820,7 +808,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Insufficient permissions",
+                        "description": "Insufficient permissions, or wrong current_password",
                         "schema": {
                             "$ref": "#/definitions/model.ErrorForbidden"
                         }
@@ -835,6 +823,12 @@ const docTemplate = `{
                         "description": "Email already in use",
                         "schema": {
                             "$ref": "#/definitions/model.ErrorDuplicateEmail"
+                        }
+                    },
+                    "429": {
+                        "description": "Too many failed attempts",
+                        "schema": {
+                            "$ref": "#/definitions/model.ErrorTooManyRequests"
                         }
                     }
                 }
@@ -891,7 +885,7 @@ const docTemplate = `{
             "properties": {
                 "email": {
                     "type": "string",
-                    "maxLength": 50,
+                    "maxLength": 255,
                     "example": "fake@example.com"
                 },
                 "name": {
@@ -901,9 +895,9 @@ const docTemplate = `{
                 },
                 "password": {
                     "type": "string",
-                    "maxLength": 20,
+                    "maxLength": 72,
                     "minLength": 8,
-                    "example": "password1"
+                    "example": "Passw0rd!"
                 },
                 "role": {
                     "type": "string",
@@ -950,9 +944,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP06"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -967,9 +961,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP07"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -984,9 +978,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP07"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -1001,9 +995,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP07"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -1018,9 +1012,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP07"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -1035,9 +1029,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP03"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -1052,9 +1046,26 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP04"
                 },
-                "traceId": {
+                "trace_id": {
+                    "type": "string",
+                    "example": "123e4567-e89b-12d3-a456-426614174000"
+                }
+            }
+        },
+        "model.ErrorTooManyRequests": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "type": "string",
+                    "example": "Too many requests, please try again later"
+                },
+                "status": {
+                    "type": "string",
+                    "example": "APP10"
+                },
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -1069,9 +1080,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string",
-                    "example": "error"
+                    "example": "APP07"
                 },
-                "traceId": {
+                "trace_id": {
                     "type": "string",
                     "example": "123e4567-e89b-12d3-a456-426614174000"
                 }
@@ -1080,20 +1091,13 @@ const docTemplate = `{
         "model.ForgotPasswordRequest": {
             "type": "object",
             "required": [
-                "email",
-                "password"
+                "email"
             ],
             "properties": {
                 "email": {
                     "type": "string",
-                    "maxLength": 50,
+                    "maxLength": 255,
                     "example": "fake@example.com"
-                },
-                "password": {
-                    "type": "string",
-                    "maxLength": 20,
-                    "minLength": 8,
-                    "example": "password1"
                 }
             }
         },
@@ -1206,14 +1210,13 @@ const docTemplate = `{
             "properties": {
                 "email": {
                     "type": "string",
-                    "maxLength": 50,
+                    "maxLength": 255,
                     "example": "fake@example.com"
                 },
                 "password": {
                     "type": "string",
-                    "maxLength": 20,
-                    "minLength": 8,
-                    "example": "password1"
+                    "maxLength": 72,
+                    "example": "Passw0rd!"
                 }
             }
         },
@@ -1246,7 +1249,7 @@ const docTemplate = `{
             "properties": {
                 "refresh_token": {
                     "type": "string",
-                    "maxLength": 255,
+                    "maxLength": 1024,
                     "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg"
                 }
             }
@@ -1259,7 +1262,7 @@ const docTemplate = `{
             "properties": {
                 "refresh_token": {
                     "type": "string",
-                    "maxLength": 255,
+                    "maxLength": 1024,
                     "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg"
                 }
             }
@@ -1287,7 +1290,7 @@ const docTemplate = `{
             "properties": {
                 "email": {
                     "type": "string",
-                    "maxLength": 50,
+                    "maxLength": 255,
                     "example": "fake@example.com"
                 },
                 "name": {
@@ -1297,42 +1300,9 @@ const docTemplate = `{
                 },
                 "password": {
                     "type": "string",
-                    "maxLength": 20,
+                    "maxLength": 72,
                     "minLength": 8,
-                    "example": "password1"
-                }
-            }
-        },
-        "model.RegisterResponse": {
-            "type": "object",
-            "properties": {
-                "access_token": {
-                    "type": "string",
-                    "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg"
-                },
-                "access_token_expires_at": {
-                    "type": "string",
-                    "example": "2024-10-07T11:56:46.618180553Z"
-                },
-                "email": {
-                    "type": "string",
-                    "example": "fake@example.com"
-                },
-                "id": {
-                    "type": "string",
-                    "example": "123e4567-e89b-12d3-a456-426614174000"
-                },
-                "name": {
-                    "type": "string",
-                    "example": "fake name"
-                },
-                "refresh_token": {
-                    "type": "string",
-                    "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg"
-                },
-                "refresh_token_expires_at": {
-                    "type": "string",
-                    "example": "2024-10-07T11:56:46.618180553Z"
+                    "example": "Passw0rd!"
                 }
             }
         },
@@ -1345,13 +1315,13 @@ const docTemplate = `{
             "properties": {
                 "password": {
                     "type": "string",
-                    "maxLength": 20,
+                    "maxLength": 72,
                     "minLength": 8,
-                    "example": "password1"
+                    "example": "Passw0rd!"
                 },
                 "token": {
                     "type": "string",
-                    "maxLength": 255,
+                    "maxLength": 1024,
                     "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg"
                 }
             }
@@ -1371,13 +1341,15 @@ const docTemplate = `{
         },
         "model.UpdateUserRequest": {
             "type": "object",
-            "required": [
-                "user_id"
-            ],
             "properties": {
+                "current_password": {
+                    "type": "string",
+                    "maxLength": 72,
+                    "example": "OldPassw0rd!"
+                },
                 "email": {
                     "type": "string",
-                    "maxLength": 50,
+                    "maxLength": 255,
                     "example": "fake@example.com"
                 },
                 "name": {
@@ -1387,13 +1359,9 @@ const docTemplate = `{
                 },
                 "password": {
                     "type": "string",
-                    "maxLength": 20,
+                    "maxLength": 72,
                     "minLength": 8,
-                    "example": "password1"
-                },
-                "user_id": {
-                    "type": "string",
-                    "example": "123e4567-e89b-12d3-a456-426614174000"
+                    "example": "Passw0rd!"
                 }
             }
         },
@@ -1430,7 +1398,7 @@ const docTemplate = `{
             "properties": {
                 "token": {
                     "type": "string",
-                    "maxLength": 255,
+                    "maxLength": 1024,
                     "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg"
                 }
             }

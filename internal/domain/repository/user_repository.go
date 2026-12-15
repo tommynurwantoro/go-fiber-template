@@ -13,5 +13,12 @@ type UserRepository interface {
 	Create(ctx context.Context, user *domain.User) (*domain.User, error)
 	Update(ctx context.Context, user *domain.User) (*domain.User, error)
 	UpdatePassOrVerify(ctx context.Context, user *domain.User, id string) error
+	// TakeOverUnverified marks an unverified account verified and clears its password,
+	// for when the email's owner has proven it elsewhere (e.g. Google sign-in).
+	// Returns ErrUserNotFound if the account is missing or already verified.
+	TakeOverUnverified(ctx context.Context, id string) error
+	// MarkEmailVerified verifies the account only while its email is still email.
+	// Returns ErrUserNotFound if the account is missing or its email has changed.
+	MarkEmailVerified(ctx context.Context, id, email string) error
 	Delete(ctx context.Context, id string) error
 }

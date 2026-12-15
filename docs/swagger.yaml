@@ -31,15 +31,15 @@ definitions:
     properties:
       email:
         example: fake@example.com
-        maxLength: 50
+        maxLength: 255
         type: string
       name:
         example: fake name
         maxLength: 50
         type: string
       password:
-        example: password1
-        maxLength: 20
+        example: Passw0rd!
+        maxLength: 72
         minLength: 8
         type: string
       role:
@@ -79,9 +79,9 @@ definitions:
         example: Email already taken
         type: string
       status:
-        example: error
+        example: APP06
         type: string
-      traceId:
+      trace_id:
         example: 123e4567-e89b-12d3-a456-426614174000
         type: string
     type: object
@@ -91,9 +91,9 @@ definitions:
         example: Invalid email or password
         type: string
       status:
-        example: error
+        example: APP07
         type: string
-      traceId:
+      trace_id:
         example: 123e4567-e89b-12d3-a456-426614174000
         type: string
     type: object
@@ -103,9 +103,9 @@ definitions:
         example: Password reset failed
         type: string
       status:
-        example: error
+        example: APP07
         type: string
-      traceId:
+      trace_id:
         example: 123e4567-e89b-12d3-a456-426614174000
         type: string
     type: object
@@ -115,9 +115,9 @@ definitions:
         example: Verify email failed
         type: string
       status:
-        example: error
+        example: APP07
         type: string
-      traceId:
+      trace_id:
         example: 123e4567-e89b-12d3-a456-426614174000
         type: string
     type: object
@@ -127,9 +127,9 @@ definitions:
         example: You don't have permission to access this resource
         type: string
       status:
-        example: error
+        example: APP07
         type: string
-      traceId:
+      trace_id:
         example: 123e4567-e89b-12d3-a456-426614174000
         type: string
     type: object
@@ -139,9 +139,9 @@ definitions:
         example: Invalid request body or validation failed
         type: string
       status:
-        example: error
+        example: APP03
         type: string
-      traceId:
+      trace_id:
         example: 123e4567-e89b-12d3-a456-426614174000
         type: string
     type: object
@@ -151,9 +151,21 @@ definitions:
         example: Not found
         type: string
       status:
-        example: error
+        example: APP04
         type: string
-      traceId:
+      trace_id:
+        example: 123e4567-e89b-12d3-a456-426614174000
+        type: string
+    type: object
+  model.ErrorTooManyRequests:
+    properties:
+      message:
+        example: Too many requests, please try again later
+        type: string
+      status:
+        example: APP10
+        type: string
+      trace_id:
         example: 123e4567-e89b-12d3-a456-426614174000
         type: string
     type: object
@@ -163,9 +175,9 @@ definitions:
         example: Please authenticate
         type: string
       status:
-        example: error
+        example: APP07
         type: string
-      traceId:
+      trace_id:
         example: 123e4567-e89b-12d3-a456-426614174000
         type: string
     type: object
@@ -173,16 +185,10 @@ definitions:
     properties:
       email:
         example: fake@example.com
-        maxLength: 50
-        type: string
-      password:
-        example: password1
-        maxLength: 20
-        minLength: 8
+        maxLength: 255
         type: string
     required:
     - email
-    - password
     type: object
   model.GetUserResponse:
     properties:
@@ -259,12 +265,11 @@ definitions:
     properties:
       email:
         example: fake@example.com
-        maxLength: 50
+        maxLength: 255
         type: string
       password:
-        example: password1
-        maxLength: 20
-        minLength: 8
+        example: Passw0rd!
+        maxLength: 72
         type: string
     required:
     - email
@@ -289,7 +294,7 @@ definitions:
     properties:
       refresh_token:
         example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg
-        maxLength: 255
+        maxLength: 1024
         type: string
     required:
     - refresh_token
@@ -298,7 +303,7 @@ definitions:
     properties:
       refresh_token:
         example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg
-        maxLength: 255
+        maxLength: 1024
         type: string
     required:
     - refresh_token
@@ -316,15 +321,15 @@ definitions:
     properties:
       email:
         example: fake@example.com
-        maxLength: 50
+        maxLength: 255
         type: string
       name:
         example: fake name
         maxLength: 50
         type: string
       password:
-        example: password1
-        maxLength: 20
+        example: Passw0rd!
+        maxLength: 72
         minLength: 8
         type: string
     required:
@@ -332,40 +337,16 @@ definitions:
     - name
     - password
     type: object
-  model.RegisterResponse:
-    properties:
-      access_token:
-        example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg
-        type: string
-      access_token_expires_at:
-        example: "2024-10-07T11:56:46.618180553Z"
-        type: string
-      email:
-        example: fake@example.com
-        type: string
-      id:
-        example: 123e4567-e89b-12d3-a456-426614174000
-        type: string
-      name:
-        example: fake name
-        type: string
-      refresh_token:
-        example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg
-        type: string
-      refresh_token_expires_at:
-        example: "2024-10-07T11:56:46.618180553Z"
-        type: string
-    type: object
   model.ResetPasswordRequest:
     properties:
       password:
-        example: password1
-        maxLength: 20
+        example: Passw0rd!
+        maxLength: 72
         minLength: 8
         type: string
       token:
         example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg
-        maxLength: 255
+        maxLength: 1024
         type: string
     required:
     - password
@@ -382,24 +363,23 @@ definitions:
     type: object
   model.UpdateUserRequest:
     properties:
+      current_password:
+        example: OldPassw0rd!
+        maxLength: 72
+        type: string
       email:
         example: fake@example.com
-        maxLength: 50
+        maxLength: 255
         type: string
       name:
         example: fake name
         maxLength: 50
         type: string
       password:
-        example: password1
-        maxLength: 20
+        example: Passw0rd!
+        maxLength: 72
         minLength: 8
         type: string
-      user_id:
-        example: 123e4567-e89b-12d3-a456-426614174000
-        type: string
-    required:
-    - user_id
     type: object
   model.UpdateUserResponse:
     properties:
@@ -423,7 +403,7 @@ definitions:
     properties:
       token:
         example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1ZWJhYzUzNDk1NGI1NDEzOTgwNmMxMTIiLCJpYXQiOjE1ODkyOTg0ODQsImV4cCI6MTU4OTMwMDI4NH0.m1U63blB0MLej_WfB7yC2FTMnCziif9X8yzwDEfJXAg
-        maxLength: 255
+        maxLength: 1024
         type: string
     required:
     - token
@@ -441,10 +421,10 @@ paths:
     post:
       consumes:
       - application/json
-      description: Send a reset password email. Requires email and current password
-        for verification.
+      description: Send a reset password email. Always returns 200 whether or not
+        the email is registered.
       parameters:
-      - description: Request body (email, password for verification)
+      - description: Request body (email)
         in: body
         name: request
         required: true
@@ -461,14 +441,6 @@ paths:
           description: Invalid request body or validation failed
           schema:
             $ref: '#/definitions/model.ErrorInvalidRequest'
-        "401":
-          description: Invalid email or password
-          schema:
-            $ref: '#/definitions/model.ErrorFailedLogin'
-        "404":
-          description: User not found
-          schema:
-            $ref: '#/definitions/model.ErrorNotFound'
       summary: Forgot password
       tags:
       - Auth
@@ -520,7 +492,7 @@ paths:
       description: Authenticate with email and password. Returns access and refresh
         tokens on success.
       parameters:
-      - description: Request body (email, password with strong-password validation)
+      - description: Request body (email, password)
         in: body
         name: request
         required: true
@@ -621,8 +593,11 @@ paths:
     post:
       consumes:
       - application/json
-      description: Create a new user account. Returns user data and auth tokens on
-        success.
+      description: 'Create a new user account, then log in with POST /auth/login.
+        The response is the same whether or not the email is already registered, so
+        it cannot be used to discover accounts: a new address gets a verification
+        email, an existing one gets an "account exists" email with a reset-password
+        link.'
       parameters:
       - description: Request body (name, email, password with strong-password validation)
         in: body
@@ -633,18 +608,18 @@ paths:
       produces:
       - application/json
       responses:
-        "201":
-          description: Created
+        "202":
+          description: Accepted
           schema:
-            $ref: '#/definitions/model.RegisterResponse'
+            $ref: '#/definitions/model.SuccessMessageAPIResponse'
         "400":
           description: Invalid request body or validation failed
           schema:
             $ref: '#/definitions/model.ErrorInvalidRequest'
-        "409":
-          description: Email already taken
+        "429":
+          description: Too many requests from this client
           schema:
-            $ref: '#/definitions/model.ErrorDuplicateEmail'
+            $ref: '#/definitions/model.ErrorTooManyRequests'
       summary: Register as user
       tags:
       - Auth
@@ -936,7 +911,8 @@ paths:
       - application/json
       description: Update user by ID. Users can update only their own data; admins
         (manageUsers) can update any user. Provide at least one of name, email, or
-        password.
+        password. Changing your own email or password also requires current_password;
+        failed attempts are rate limited.
       parameters:
       - description: User UUID
         in: path
@@ -965,7 +941,7 @@ paths:
           schema:
             $ref: '#/definitions/model.ErrorUnauthorized'
         "403":
-          description: Insufficient permissions
+          description: Insufficient permissions, or wrong current_password
           schema:
             $ref: '#/definitions/model.ErrorForbidden'
         "404":
@@ -976,6 +952,10 @@ paths:
           description: Email already in use
           schema:
             $ref: '#/definitions/model.ErrorDuplicateEmail'
+        "429":
+          description: Too many failed attempts
+          schema:
+            $ref: '#/definitions/model.ErrorTooManyRequests'
       security:
       - BearerAuth: []
       summary: Update a user

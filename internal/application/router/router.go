@@ -24,14 +24,21 @@ func (r *Router) Startup() error {
 	healthCheck := r.App.Group("/health-check")
 	healthCheck.Get("/", r.HealthCheckHandler.Check)
 
-	auth := r.App.Group("/auth")
-	auth.Post("/register", r.AuthHandler.Register)
+	// Failed requests are rate limited for the whole group, see rest.Fiber.Startup.
+	// Endpoints that send email also share a stricter budget that counts every request.
+	emailLimit := middleware.EmailLimiterConfig(r.App.ClientIP)
+	// Register sends email too (verification, or "account exists"), with its own
+	// budget so sign-ups and password resets do not starve each other.
+	registerLimit := middleware.EmailLimiterConfig(r.App.ClientIP)
+
+	auth := r.App.Group(rest.AuthRoutePrefix)
+	auth.Post("/register", registerLimit, r.AuthHandler.Register)
 	auth.Post("/login", r.AuthHandler.Login)
 	auth.Post("/logout", r.AuthHandler.Logout)
 	auth.Post("/refresh-tokens", r.AuthHandler.RefreshTokens)
-	auth.Post("/forgot-password", r.AuthHandler.ForgotPassword)
+	auth.Post("/forgot-password", emailLimit, r.AuthHandler.ForgotPassword)
 	auth.Post("/reset-password", r.AuthHandler.ResetPassword)
-	auth.Post("/send-verification-email", r.AuthMiddleware.JWTAuth(), r.AuthHandler.SendVerificationEmail)
+	auth.Post("/send-verification-email", emailLimit, r.AuthMiddleware.JWTAuth(), r.AuthHandler.SendVerificationEmail)
 	auth.Post("/verify-email", r.AuthHandler.VerifyEmail)
 	auth.Get("/google", r.AuthHandler.GoogleLogin)
 	auth.Get("/google-callback", r.AuthHandler.GoogleCallback)
@@ -47,7 +54,9 @@ func (r *Router) Startup() error {
 	user.Get("/", r.AuthMiddleware.JWTAuth("getUsers"), r.UserHandler.GetUsers)
 	user.Post("/", r.AuthMiddleware.JWTAuth("manageUsers"), r.UserHandler.CreateUser)
 	user.Get("/:userId", r.AuthMiddleware.JWTAuth("getUsers"), r.UserHandler.GetUserByID)
-	user.Patch("/:userId", r.AuthMiddleware.JWTAuth("manageUsers"), r.UserHandler.UpdateUser)
+	// Rate limit failures: a wrong current_password must not be guessable at full speed.
+	user.Patch("/:userId", middleware.LimiterConfig(r.App.ClientIP), middleware.ResolveErrors,
+		r.AuthMiddleware.JWTAuth("manageUsers"), r.UserHandler.UpdateUser)
 	user.Delete("/:userId", r.AuthMiddleware.JWTAuth("manageUsers"), r.UserHandler.DeleteUser)
 
 	return nil

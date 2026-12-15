@@ -7,10 +7,14 @@ import (
 	"gopkg.in/gomail.v2"
 )
 
+//go:generate mockgen -source=email.go -destination=mocks/email.go -package=mocks
 type EmailAdapter interface {
 	SendEmail(to, subject, body string) error
 	SendResetPasswordEmail(to, token string) error
 	SendVerificationEmail(to, token string) error
+	// SendAccountExistsEmail tells the owner of an address that someone tried to
+	// register it, with a reset-password link in case it was them.
+	SendAccountExistsEmail(to, resetToken string) error
 }
 
 type EmailAdapterImpl struct {
@@ -69,5 +73,20 @@ func (a *EmailAdapterImpl) SendVerificationEmail(to, token string) error {
 To verify your email, click on this link: %s
 
 If you did not create an account, then ignore this email.`, verificationEmailURL)
+	return a.SendEmail(to, subject, body)
+}
+
+func (a *EmailAdapterImpl) SendAccountExistsEmail(to, resetToken string) error {
+	subject := "You already have an account"
+
+	// TODO: replace this url with the link to the reset password page of your front-end app
+	resetPasswordURL := fmt.Sprintf("http://link-to-app/reset-password?token=%s", resetToken)
+	body := fmt.Sprintf(`Dear user,
+
+Someone tried to create an account with this email address, but you already have one.
+
+If it was you, log in, or set a new password with this link: %s
+
+If it was not you, ignore this email. Your account has not changed.`, resetPasswordURL)
 	return a.SendEmail(to, subject, body)
 }

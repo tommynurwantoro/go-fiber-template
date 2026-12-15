@@ -1,11 +1,11 @@
 package service
 
 import (
+	mockRepository "app/internal/adapter/database/repository/mocks"
 	"app/internal/application/model"
 	"app/internal/domain"
 	"app/internal/domain/myerrors"
 	"app/internal/pkg/crypto"
-	mockRepository "app/internal/adapter/database/repository/mocks"
 	mockValidator "app/internal/pkg/validator/mocks"
 	"context"
 	"errors"
@@ -19,14 +19,15 @@ import (
 
 type userServiceTestSuite struct {
 	suite.Suite
-	mockCtrl        *gomock.Controller
-	mockUserRepo    *mockRepository.MockUserRepository
-	mockValidator   *mockValidator.MockValidator
-	userService     *UserServiceImpl
-	ctx             context.Context
-	testUUID        uuid.UUID
-	testUUID2       uuid.UUID
-	hashedPass      string
+	mockCtrl      *gomock.Controller
+	mockUserRepo  *mockRepository.MockUserRepository
+	mockTokenRepo *mockRepository.MockTokenRepository
+	mockValidator *mockValidator.MockValidator
+	userService   *UserServiceImpl
+	ctx           context.Context
+	testUUID      uuid.UUID
+	testUUID2     uuid.UUID
+	hashedPass    string
 }
 
 func TestUserService(t *testing.T) {
@@ -36,11 +37,13 @@ func TestUserService(t *testing.T) {
 func (s *userServiceTestSuite) SetupTest() {
 	s.mockCtrl = gomock.NewController(s.T())
 	s.mockUserRepo = mockRepository.NewMockUserRepository(s.mockCtrl)
+	s.mockTokenRepo = mockRepository.NewMockTokenRepository(s.mockCtrl)
 	s.mockValidator = mockValidator.NewMockValidator(s.mockCtrl)
 
 	s.userService = &UserServiceImpl{
-		UserRepository: s.mockUserRepo,
-		Validator:      s.mockValidator,
+		UserRepository:  s.mockUserRepo,
+		TokenRepository: s.mockTokenRepo,
+		Validator:       s.mockValidator,
 	}
 
 	s.ctx = context.Background()
@@ -166,7 +169,7 @@ func (s *userServiceTestSuite) TestGetUsers_ValidationError() {
 	result, total, err := s.userService.GetUsers(s.ctx, req)
 
 	s.Error(err)
-	s.Equal(myerrors.ErrInvalidRequest, err)
+	s.ErrorIs(err, validationErr)
 	s.Nil(result)
 	s.Equal(int64(0), total)
 }
@@ -335,7 +338,7 @@ func (s *userServiceTestSuite) TestCreateUser_ValidationError() {
 	result, err := s.userService.CreateUser(s.ctx, req)
 
 	s.Error(err)
-	s.Equal(myerrors.ErrInvalidRequest, err)
+	s.ErrorIs(err, validationErr)
 	s.Nil(result)
 }
 
@@ -387,6 +390,73 @@ func (s *userServiceTestSuite) TestCreateUser_RepositoryError() {
 
 // ==================== UpdateUser Tests ====================
 
+// adminActor is an admin editing someone else's record: no current password needed.
+const adminActor = "0190a000-0000-7000-8000-000000000001"
+
+// Regression: a user (or anyone holding their stolen access token) could change
+// their own email or password with no proof of the current password.
+func (s *userServiceTestSuite) TestUpdateUser_SelfChangeNeedsCurrentPassword() {
+	self := s.testUUID.String()
+	stored := &domain.User{ID: s.testUUID, Email: "test@example.com", Password: s.hashedPass}
+
+	cases := map[string]struct {
+		req  *model.UpdateUserRequest
+		want error
+	}{
+		"missing":       {&model.UpdateUserRequest{UserID: self, ActorID: self, Password: "Passw0rd!"}, myerrors.ErrCurrentPasswordRequired},
+		"wrong":         {&model.UpdateUserRequest{UserID: self, ActorID: self, Email: "x@example.com", CurrentPassword: "nope"}, myerrors.ErrWrongCurrentPassword},
+		"unknown actor": {&model.UpdateUserRequest{UserID: self, Email: "x@example.com"}, myerrors.ErrCurrentPasswordRequired},
+	}
+	for name, tc := range cases {
+		s.Run(name, func() {
+			s.mockValidator.EXPECT().Validate(s.ctx, tc.req).Return(nil)
+			s.mockUserRepo.EXPECT().GetByID(s.ctx, self).Return(stored, nil)
+			// No Update call: the change must not happen.
+
+			result, err := s.userService.UpdateUser(s.ctx, tc.req)
+			s.ErrorIs(err, tc.want)
+			s.Nil(result)
+		})
+	}
+}
+
+func (s *userServiceTestSuite) TestUpdateUser_SelfChangeWithCurrentPassword() {
+	self := s.testUUID.String()
+	req := &model.UpdateUserRequest{UserID: self, ActorID: self, Email: "new@example.com", CurrentPassword: "password123"}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().GetByID(s.ctx, self).Return(&domain.User{ID: s.testUUID, Password: s.hashedPass}, nil)
+	s.mockUserRepo.EXPECT().Update(s.ctx, gomock.Any()).Return(&domain.User{ID: s.testUUID, Email: "new@example.com"}, nil)
+
+	result, err := s.userService.UpdateUser(s.ctx, req)
+	s.Require().NoError(err)
+	s.Equal("new@example.com", result.Email)
+}
+
+// A Google-only account has no password to confirm; it sets one through
+// forgot-password (which proves control of the mailbox) instead.
+func (s *userServiceTestSuite) TestUpdateUser_SelfChangeWithoutAStoredPassword() {
+	self := s.testUUID.String()
+	req := &model.UpdateUserRequest{UserID: self, ActorID: self, Password: "Passw0rd!", CurrentPassword: "anything"}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().GetByID(s.ctx, self).Return(&domain.User{ID: s.testUUID}, nil)
+
+	_, err := s.userService.UpdateUser(s.ctx, req)
+	s.ErrorIs(err, myerrors.ErrPasswordNotSet)
+}
+
+func (s *userServiceTestSuite) TestUpdateUser_SelfNameChangeNeedsNoPassword() {
+	self := s.testUUID.String()
+	req := &model.UpdateUserRequest{UserID: self, ActorID: self, Name: "New Name"}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().Update(s.ctx, gomock.Any()).Return(&domain.User{ID: s.testUUID, Name: "New Name"}, nil)
+
+	_, err := s.userService.UpdateUser(s.ctx, req)
+	s.NoError(err)
+}
+
 func (s *userServiceTestSuite) TestUpdateUser_Success_NameOnly() {
 	req := &model.UpdateUserRequest{
 		UserID: s.testUUID.String(),
@@ -418,8 +488,9 @@ func (s *userServiceTestSuite) TestUpdateUser_Success_NameOnly() {
 
 func (s *userServiceTestSuite) TestUpdateUser_Success_EmailOnly() {
 	req := &model.UpdateUserRequest{
-		UserID: s.testUUID.String(),
-		Email:  "newemail@example.com",
+		UserID:  s.testUUID.String(),
+		ActorID: adminActor,
+		Email:   "newemail@example.com",
 	}
 
 	updatedUser := &domain.User{
@@ -448,6 +519,7 @@ func (s *userServiceTestSuite) TestUpdateUser_Success_EmailOnly() {
 func (s *userServiceTestSuite) TestUpdateUser_Success_WithPassword() {
 	req := &model.UpdateUserRequest{
 		UserID:   s.testUUID.String(),
+		ActorID:  adminActor,
 		Name:     "Updated Name",
 		Password: "newpassword123",
 	}
@@ -472,6 +544,8 @@ func (s *userServiceTestSuite) TestUpdateUser_Success_WithPassword() {
 			s.NotEqual("newpassword123", user.Password)
 			return updatedUser, nil
 		})
+	// A password change ends every session.
+	s.mockTokenRepo.EXPECT().DeleteAll(s.ctx, s.testUUID.String()).Return(nil)
 
 	result, err := s.userService.UpdateUser(s.ctx, req)
 
@@ -479,9 +553,25 @@ func (s *userServiceTestSuite) TestUpdateUser_Success_WithPassword() {
 	s.Equal("Updated Name", result.Name)
 }
 
+// The password is already saved and token_version bumped, so a failed cleanup
+// must not turn the change into an error.
+func (s *userServiceTestSuite) TestUpdateUser_WithPassword_TokenCleanupFailureIsNotFatal() {
+	req := &model.UpdateUserRequest{UserID: s.testUUID.String(), ActorID: adminActor, Password: "newpassword123"}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().Update(s.ctx, gomock.Any()).Return(&domain.User{ID: s.testUUID}, nil)
+	s.mockTokenRepo.EXPECT().DeleteAll(s.ctx, s.testUUID.String()).Return(myerrors.ErrDeleteAllTokenFailed)
+
+	result, err := s.userService.UpdateUser(s.ctx, req)
+
+	s.NoError(err)
+	s.Equal(s.testUUID, result.ID)
+}
+
 func (s *userServiceTestSuite) TestUpdateUser_Success_AllFields() {
 	req := &model.UpdateUserRequest{
 		UserID:   s.testUUID.String(),
+		ActorID:  adminActor,
 		Name:     "New Name",
 		Email:    "newemail@example.com",
 		Password: "newpassword123",
@@ -503,6 +593,7 @@ func (s *userServiceTestSuite) TestUpdateUser_Success_AllFields() {
 	s.mockUserRepo.EXPECT().
 		Update(s.ctx, gomock.Any()).
 		Return(updatedUser, nil)
+	s.mockTokenRepo.EXPECT().DeleteAll(s.ctx, s.testUUID.String()).Return(nil)
 
 	result, err := s.userService.UpdateUser(s.ctx, req)
 
@@ -525,7 +616,7 @@ func (s *userServiceTestSuite) TestUpdateUser_ValidationError() {
 	result, err := s.userService.UpdateUser(s.ctx, req)
 
 	s.Error(err)
-	s.Equal(myerrors.ErrInvalidRequest, err)
+	s.ErrorIs(err, validationErr)
 	s.Nil(result)
 }
 
@@ -550,8 +641,9 @@ func (s *userServiceTestSuite) TestUpdateUser_EmptyUpdateFields() {
 
 func (s *userServiceTestSuite) TestUpdateUser_EmailAlreadyInUse() {
 	req := &model.UpdateUserRequest{
-		UserID: s.testUUID.String(),
-		Email:  "existing@example.com",
+		UserID:  s.testUUID.String(),
+		ActorID: adminActor,
+		Email:   "existing@example.com",
 	}
 
 	s.mockValidator.EXPECT().
@@ -669,7 +761,7 @@ func (s *userServiceTestSuite) TestUpdatePassOrVerify_ValidationError() {
 	err := s.userService.UpdatePassOrVerify(s.ctx, req, s.testUUID.String())
 
 	s.Error(err)
-	s.Equal(myerrors.ErrInvalidRequest, err)
+	s.ErrorIs(err, validationErr)
 }
 
 func (s *userServiceTestSuite) TestUpdatePassOrVerify_EmptyFields() {
@@ -799,17 +891,6 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_Success_ExistingUser() {
 		UpdatedAt:     time.Now().Add(-24 * time.Hour),
 	}
 
-	updatedUser := &domain.User{
-		ID:            s.testUUID,
-		Name:          "Existing User",
-		Email:         "existing@example.com",
-		Password:      s.hashedPass,
-		Role:          "user",
-		VerifiedEmail: true,
-		CreatedAt:     existingUser.CreatedAt,
-		UpdatedAt:     time.Now(),
-	}
-
 	s.mockValidator.EXPECT().
 		Validate(s.ctx, req).
 		Return(nil)
@@ -818,18 +899,35 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_Success_ExistingUser() {
 		GetByEmail(s.ctx, req.Email).
 		Return(existingUser, nil)
 
-	s.mockUserRepo.EXPECT().
-		Update(s.ctx, gomock.Any()).
-		DoAndReturn(func(_ context.Context, user *domain.User) (*domain.User, error) {
-			s.True(user.VerifiedEmail)
-			return updatedUser, nil
-		})
+	gomock.InOrder(
+		s.mockUserRepo.EXPECT().TakeOverUnverified(s.ctx, s.testUUID.String()).Return(nil),
+		s.mockTokenRepo.EXPECT().DeleteAll(s.ctx, s.testUUID.String()).Return(nil),
+	)
 
 	result, err := s.userService.CreateGoogleUser(s.ctx, req)
 
 	s.NoError(err)
 	s.Equal(existingUser.Email, result.Email)
+	s.Equal("Existing User", result.Name, "Google profile must not overwrite local fields")
 	s.True(result.VerifiedEmail)
+	s.Empty(result.Password, "a password set before the email was proven must not survive")
+}
+
+// Regression: an unverified Google email used to be linked to an existing account
+// with the same address, which allowed account takeover.
+func (s *userServiceTestSuite) TestCreateGoogleUser_UnverifiedEmailRejected() {
+	req := &model.CreateGoogleUserRequest{
+		Name:          "Attacker",
+		Email:         "victim@example.com",
+		VerifiedEmail: false,
+	}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+
+	result, err := s.userService.CreateGoogleUser(s.ctx, req)
+
+	s.ErrorIs(err, myerrors.ErrProviderEmailNotVerified)
+	s.Nil(result)
 }
 
 func (s *userServiceTestSuite) TestCreateGoogleUser_ValidationError() {
@@ -847,7 +945,7 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_ValidationError() {
 	result, err := s.userService.CreateGoogleUser(s.ctx, req)
 
 	s.Error(err)
-	s.Equal(myerrors.ErrInvalidRequest, err)
+	s.ErrorIs(err, validationErr)
 	s.Nil(result)
 }
 
@@ -924,12 +1022,75 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_UpdateError() {
 		Return(existingUser, nil)
 
 	s.mockUserRepo.EXPECT().
-		Update(s.ctx, gomock.Any()).
-		Return(nil, myerrors.ErrUpdateUserFailed)
+		TakeOverUnverified(s.ctx, s.testUUID.String()).
+		Return(myerrors.ErrUpdatePassOrVerifyFailed)
 
 	result, err := s.userService.CreateGoogleUser(s.ctx, req)
 
-	s.Error(err)
-	s.Equal(myerrors.ErrUpdateUserFailed, err)
+	s.ErrorIs(err, myerrors.ErrUpdatePassOrVerifyFailed)
 	s.Nil(result)
+}
+
+func (s *userServiceTestSuite) TestCreateGoogleUser_VerifiedLocalAccountIsLinkedUntouched() {
+	req := &model.CreateGoogleUserRequest{Name: "G", Email: "owner@example.com", VerifiedEmail: true}
+	existing := &domain.User{ID: s.testUUID, Email: req.Email, Password: s.hashedPass, VerifiedEmail: true}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().GetByEmail(s.ctx, req.Email).Return(existing, nil)
+	// No takeover and no session revocation: the local owner already proved the address.
+
+	result, err := s.userService.CreateGoogleUser(s.ctx, req)
+
+	s.Require().NoError(err)
+	s.Equal(s.hashedPass, result.Password)
+}
+
+// The takeover already bumped token_version, so old sessions are dead; a failed
+// row cleanup must not fail the rightful owner's sign-in.
+func (s *userServiceTestSuite) TestCreateGoogleUser_TokenCleanupFailureIsNotFatal() {
+	req := &model.CreateGoogleUserRequest{Name: "G", Email: "owner@example.com", VerifiedEmail: true}
+	existing := &domain.User{ID: s.testUUID, Email: req.Email, Password: s.hashedPass}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().GetByEmail(s.ctx, req.Email).Return(existing, nil)
+	s.mockUserRepo.EXPECT().TakeOverUnverified(s.ctx, s.testUUID.String()).Return(nil)
+	s.mockTokenRepo.EXPECT().DeleteAll(s.ctx, s.testUUID.String()).Return(myerrors.ErrDeleteAllTokenFailed)
+
+	result, err := s.userService.CreateGoogleUser(s.ctx, req)
+
+	s.Require().NoError(err)
+	s.True(result.VerifiedEmail)
+	s.Empty(result.Password)
+	s.Equal(1, result.TokenVersion, "the returned user matches the bumped version")
+}
+
+func (s *userServiceTestSuite) TestMarkEmailVerified_UsesBoundEmail() {
+	s.mockUserRepo.EXPECT().MarkEmailVerified(s.ctx, s.testUUID.String(), "a@example.com").Return(nil)
+	s.NoError(s.userService.MarkEmailVerified(s.ctx, s.testUUID.String(), "a@example.com"))
+}
+
+func (s *userServiceTestSuite) TestMarkEmailVerified_EmailChangedIsInvalidToken() {
+	s.mockUserRepo.EXPECT().MarkEmailVerified(s.ctx, s.testUUID.String(), "old@example.com").
+		Return(myerrors.ErrUserNotFound)
+	s.ErrorIs(s.userService.MarkEmailVerified(s.ctx, s.testUUID.String(), "old@example.com"), myerrors.ErrInvalidToken)
+}
+
+// Tokens issued before this change carry no email: they cannot verify anything.
+func (s *userServiceTestSuite) TestMarkEmailVerified_NoEmailClaimIsInvalidToken() {
+	s.ErrorIs(s.userService.MarkEmailVerified(s.ctx, s.testUUID.String(), ""), myerrors.ErrInvalidToken)
+}
+
+func (s *userServiceTestSuite) TestCreateGoogleUser_TakeoverReturnsBumpedTokenVersion() {
+	req := &model.CreateGoogleUserRequest{Name: "G", Email: "owner@example.com", VerifiedEmail: true}
+	existing := &domain.User{ID: s.testUUID, Email: req.Email, Password: s.hashedPass, TokenVersion: 2}
+
+	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
+	s.mockUserRepo.EXPECT().GetByEmail(s.ctx, req.Email).Return(existing, nil)
+	s.mockUserRepo.EXPECT().TakeOverUnverified(s.ctx, s.testUUID.String()).Return(nil)
+	s.mockTokenRepo.EXPECT().DeleteAll(s.ctx, s.testUUID.String()).Return(nil)
+
+	result, err := s.userService.CreateGoogleUser(s.ctx, req)
+
+	s.Require().NoError(err)
+	s.Equal(3, result.TokenVersion, "tokens for the new owner must match the bumped version")
 }

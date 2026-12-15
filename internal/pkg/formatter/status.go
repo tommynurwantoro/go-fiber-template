@@ -19,3 +19,27 @@ var (
 func (s Status) String() string {
 	return string(s)
 }
+
+// StatusFromHTTP picks the app status code for errors that only carry an HTTP
+// status, such as *fiber.Error.
+func StatusFromHTTP(httpStatus int) Status {
+	switch httpStatus {
+	case 400:
+		return InvalidRequest
+	case 401, 403:
+		return Unauthorized
+	case 404:
+		return DataNotFound
+	case 409:
+		return DataConflict
+	case 422:
+		return UnprocessableEntity
+	case 429:
+		return TooManyRequest
+	default:
+		if httpStatus < 500 && httpStatus >= 400 {
+			return InvalidRequest
+		}
+		return InternalServerError
+	}
+}

@@ -3,6 +3,7 @@ package validator_test
 import (
 	"app/internal/pkg/validator"
 	"context"
+	"strings"
 	"testing"
 
 	validatormocks "app/internal/pkg/validator/mocks"
@@ -74,4 +75,16 @@ func (t *validatorTestSuite) TestValidateStrongPasswordError() {
 
 	err := t.validator.Validate(t.ctx, mockRegister)
 	t.Error(err)
+}
+
+func (t *validatorTestSuite) TestValidateBcryptMax_CountsBytesNotCharacters() {
+	type Register struct {
+		Password string `validate:"max=72,bcrypt-max"`
+	}
+
+	t.NoError(t.validator.Validate(t.ctx, Register{Password: strings.Repeat("a", 72)}))
+	t.Error(t.validator.Validate(t.ctx, Register{Password: strings.Repeat("a", 73)}))
+	// 37 characters, 74 bytes: within max=72, too long for bcrypt.
+	t.Error(t.validator.Validate(t.ctx, Register{Password: strings.Repeat("ä", 37)}))
+	t.NoError(t.validator.Validate(t.ctx, Register{Password: strings.Repeat("ä", 36)}))
 }

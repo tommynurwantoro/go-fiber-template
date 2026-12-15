@@ -6,6 +6,7 @@ import (
 	"app/internal/domain/myerrors"
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/tommynurwantoro/golog"
@@ -49,11 +50,45 @@ func (r *TokenRepositoryImpl) DeleteAll(ctx context.Context, userID string) erro
 	return nil
 }
 
-func (r *TokenRepositoryImpl) GetByTokenAndUserID(ctx context.Context, token, userID string) (*domain.Token, error) {
+func (r *TokenRepositoryImpl) DeleteByTokenAndUserID(
+	ctx context.Context, tokenType domain.TokenType, tokenHash, userID string,
+) error {
+	result := r.DB.GetDB().WithContext(ctx).Delete(
+		&domain.Token{},
+		"token = ? AND user_id = ? AND type = ? AND expires > ?",
+		tokenHash, userID, tokenType.String(), time.Now().UTC(),
+	)
+	if result.Error != nil {
+		golog.Error("Error consuming token", result.Error)
+		return myerrors.ErrDeleteTokenFailed
+	}
+	if result.RowsAffected == 0 {
+		return myerrors.ErrTokenNotFound
+	}
+	return nil
+}
+
+func (r *TokenRepositoryImpl) ExistsExpiringAfter(
+	ctx context.Context, tokenType domain.TokenType, userID string, t time.Time,
+) (bool, error) {
+	var count int64
+	result := r.DB.GetDB().WithContext(ctx).Model(&domain.Token{}).
+		Where("type = ? AND user_id = ? AND expires > ?", tokenType.String(), userID, t.UTC()).
+		Count(&count)
+	if result.Error != nil {
+		golog.Error("Error checking for token", result.Error)
+		return false, myerrors.ErrGetTokenByUserIDFailed
+	}
+	return count > 0, nil
+}
+
+func (r *TokenRepositoryImpl) GetByTokenAndUserID(
+	ctx context.Context, tokenHash, userID string,
+) (*domain.Token, error) {
 	var tokenDoc domain.Token
 
 	result := r.DB.GetDB().WithContext(ctx).
-		First(&tokenDoc, "token = ? AND user_id = ?", token, userID)
+		First(&tokenDoc, "token = ? AND user_id = ? AND expires > ?", tokenHash, userID, time.Now().UTC())
 
 	if result.Error != nil {
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {

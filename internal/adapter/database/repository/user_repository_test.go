@@ -18,11 +18,11 @@ import (
 
 type userRepositoryTestSuite struct {
 	suite.Suite
-	ctx       context.Context
-	mockCtrl  *gomock.Controller
-	mockDB    *mocks.MockDatabaseAdapter
-	gormDB    *gorm.DB
-	repo      *UserRepositoryImpl
+	ctx      context.Context
+	mockCtrl *gomock.Controller
+	mockDB   *mocks.MockDatabaseAdapter
+	gormDB   *gorm.DB
+	repo     *UserRepositoryImpl
 }
 
 func TestUserRepositoryTestSuite(t *testing.T) {
@@ -207,15 +207,51 @@ func (s *userRepositoryTestSuite) TestUpdate_DuplicateEmail() {
 
 	created1.Email = "bob@example.com"
 	updated, err := s.repo.Update(s.ctx, created1)
-	s.Error(err)
 	s.Nil(updated)
-	// Update fails on duplicate email: may return ErrEmailAlreadyInUse, ErrUpdateUserFailed,
-	// or ErrUserNotFound (when RowsAffected=0 is checked before Error)
-	s.True(
-		errors.Is(err, myerrors.ErrEmailAlreadyInUse) ||
-			errors.Is(err, myerrors.ErrUpdateUserFailed) ||
-			errors.Is(err, myerrors.ErrUserNotFound),
-		"expected update to fail, got: %v", err)
+	// Regression: RowsAffected used to be checked before Error, turning this into ErrUserNotFound.
+	s.ErrorIs(err, myerrors.ErrEmailAlreadyInUse)
+}
+
+func (s *userRepositoryTestSuite) TestUpdate_ZeroIDIsNotFound() {
+	_, err := s.repo.Create(s.ctx, s.makeUser("Alice", "alice@example.com", "pass1", "user"))
+	s.Require().NoError(err)
+
+	updated, err := s.repo.Update(s.ctx, &domain.User{Name: "nobody"})
+	s.Nil(updated)
+	s.ErrorIs(err, myerrors.ErrUserNotFound)
+}
+
+func (s *userRepositoryTestSuite) TestUpdate_ReturnsFullRecord() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Alice", "alice@example.com", "pass1", "admin"))
+	s.Require().NoError(err)
+
+	// Partial update: only Name is set.
+	updated, err := s.repo.Update(s.ctx, &domain.User{ID: created.ID, Name: "Alice B"})
+	s.Require().NoError(err)
+	s.Equal("Alice B", updated.Name)
+	s.Equal("alice@example.com", updated.Email)
+	s.Equal("admin", updated.Role)
+}
+
+func (s *userRepositoryTestSuite) TestGetAll_PaginatesAndCountsAll() {
+	for i := range 25 {
+		_, err := s.repo.Create(s.ctx, s.makeUser("U", fmt.Sprintf("u%02d@example.com", i), "p", "user"))
+		s.Require().NoError(err)
+	}
+
+	page, total, err := s.repo.GetAll(s.ctx, 10, 20, "")
+	s.Require().NoError(err)
+	s.Equal(int64(25), total)
+	s.Len(page, 5)
+}
+
+// Regression: limit=-1 used to return every row.
+func (s *userRepositoryTestSuite) TestGetAll_RejectsUnboundedPaging() {
+	for _, tc := range []struct{ limit, offset int }{{-1, 0}, {0, 0}, {10, -1}} {
+		users, _, err := s.repo.GetAll(s.ctx, tc.limit, tc.offset, "")
+		s.ErrorIs(err, myerrors.ErrInvalidRequest)
+		s.Nil(users)
+	}
 }
 
 func (s *userRepositoryTestSuite) TestUpdatePassOrVerify_Success() {
@@ -254,4 +290,105 @@ func (s *userRepositoryTestSuite) TestDelete_NotFound() {
 	err := s.repo.Delete(s.ctx, uuid.Must(uuid.NewV7()).String())
 	s.Error(err)
 	s.True(errors.Is(err, myerrors.ErrUserNotFound))
+}
+
+// Regression: changing the email kept verified_email=true for an address nobody proved.
+func (s *userRepositoryTestSuite) TestUpdate_EmailChangeResetsVerification() {
+	user := s.makeUser("Alice", "alice@example.com", "pass1", "user")
+	user.VerifiedEmail = true
+	created, err := s.repo.Create(s.ctx, user)
+	s.Require().NoError(err)
+
+	sameEmail, err := s.repo.Update(s.ctx, &domain.User{ID: created.ID, Email: "alice@example.com", Name: "A"})
+	s.Require().NoError(err)
+	s.True(sameEmail.VerifiedEmail, "re-sending the same email keeps verification")
+
+	nameOnly, err := s.repo.Update(s.ctx, &domain.User{ID: created.ID, Name: "Al"})
+	s.Require().NoError(err)
+	s.True(nameOnly.VerifiedEmail)
+
+	changed, err := s.repo.Update(s.ctx, &domain.User{ID: created.ID, Email: "new@example.com"})
+	s.Require().NoError(err)
+	s.Equal("new@example.com", changed.Email)
+	s.False(changed.VerifiedEmail)
+}
+
+func (s *userRepositoryTestSuite) TestUpdate_NoFieldsIsInvalid() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Alice", "alice@example.com", "pass1", "user"))
+	s.Require().NoError(err)
+
+	_, err = s.repo.Update(s.ctx, &domain.User{ID: created.ID})
+	s.ErrorIs(err, myerrors.ErrInvalidRequest)
+}
+
+func (s *userRepositoryTestSuite) TestTakeOverUnverified() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Squatter", "victim@example.com", "attacker-pass", "user"))
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.repo.TakeOverUnverified(s.ctx, created.ID.String()))
+
+	got, err := s.repo.GetByID(s.ctx, created.ID.String())
+	s.Require().NoError(err)
+	s.True(got.VerifiedEmail)
+	s.Empty(got.Password)
+
+	// Already verified (or a concurrent verification won): nothing changes.
+	s.ErrorIs(s.repo.TakeOverUnverified(s.ctx, created.ID.String()), myerrors.ErrUserNotFound)
+	s.ErrorIs(s.repo.TakeOverUnverified(s.ctx, uuid.NewString()), myerrors.ErrUserNotFound)
+}
+
+func (s *userRepositoryTestSuite) tokenVersion(id uuid.UUID) int {
+	got, err := s.repo.GetByID(s.ctx, id.String())
+	s.Require().NoError(err)
+	return got.TokenVersion
+}
+
+func (s *userRepositoryTestSuite) TestTakeOverUnverified_BumpsTokenVersion() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Squatter", "victim@example.com", "attacker-pass", "user"))
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.repo.TakeOverUnverified(s.ctx, created.ID.String()))
+	s.Equal(1, s.tokenVersion(created.ID))
+}
+
+func (s *userRepositoryTestSuite) TestUpdatePassOrVerify_PasswordBumpsTokenVersion() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Alice", "alice@example.com", "pass1", "user"))
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.repo.UpdatePassOrVerify(s.ctx, &domain.User{VerifiedEmail: true}, created.ID.String()))
+	s.Equal(0, s.tokenVersion(created.ID), "verifying an email keeps sessions")
+
+	s.Require().NoError(s.repo.UpdatePassOrVerify(s.ctx, &domain.User{Password: "new-hash"}, created.ID.String()))
+	s.Equal(1, s.tokenVersion(created.ID), "a new password ends sessions")
+
+	s.ErrorIs(s.repo.UpdatePassOrVerify(s.ctx, &domain.User{}, created.ID.String()), myerrors.ErrInvalidRequest)
+}
+
+// Regression: a password set through PATCH /v1/users/:id left every session alive.
+func (s *userRepositoryTestSuite) TestUpdate_PasswordBumpsTokenVersion() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Alice", "alice@example.com", "pass1", "user"))
+	s.Require().NoError(err)
+
+	_, err = s.repo.Update(s.ctx, &domain.User{ID: created.ID, Name: "Alice B"})
+	s.Require().NoError(err)
+	s.Equal(0, s.tokenVersion(created.ID), "a name change keeps sessions")
+
+	updated, err := s.repo.Update(s.ctx, &domain.User{ID: created.ID, Password: "new-hash"})
+	s.Require().NoError(err)
+	s.Equal(1, updated.TokenVersion, "a new password ends sessions")
+}
+
+func (s *userRepositoryTestSuite) TestMarkEmailVerified_OnlyForBoundEmail() {
+	created, err := s.repo.Create(s.ctx, s.makeUser("Alice", "alice@example.com", "pass1", "user"))
+	s.Require().NoError(err)
+
+	s.ErrorIs(s.repo.MarkEmailVerified(s.ctx, created.ID.String(), "other@example.com"), myerrors.ErrUserNotFound)
+	got, err := s.repo.GetByID(s.ctx, created.ID.String())
+	s.Require().NoError(err)
+	s.False(got.VerifiedEmail)
+
+	s.Require().NoError(s.repo.MarkEmailVerified(s.ctx, created.ID.String(), "alice@example.com"))
+	got, err = s.repo.GetByID(s.ctx, created.ID.String())
+	s.Require().NoError(err)
+	s.True(got.VerifiedEmail)
 }

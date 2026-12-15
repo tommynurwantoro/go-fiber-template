@@ -3,6 +3,7 @@ package handler
 import (
 	"app/internal/application/model"
 	"app/internal/application/service"
+	"app/internal/domain"
 	"app/internal/pkg/formatter"
 	"math"
 
@@ -45,13 +46,24 @@ func (u *UserHandlerImpl) GetUsers(c *fiber.Ctx) error {
 		Search: c.Query("search", ""),
 	}
 
-	users, totalResults, err := u.UserService.GetUsers(c.Context(), query)
+	users, totalResults, err := u.UserService.GetUsers(c.UserContext(), query)
 	if err != nil {
 		return err
 	}
 
+	resp := make([]model.GetUserResponse, 0, len(users))
+	for i := range users {
+		resp = append(resp, model.GetUserResponse{
+			ID:              users[i].ID.String(),
+			Name:            users[i].Name,
+			Email:           users[i].Email,
+			Role:            users[i].Role,
+			IsEmailVerified: users[i].VerifiedEmail,
+		})
+	}
+
 	return c.Status(fiber.StatusOK).
-		JSON(formatter.NewSuccessResponseWithMetadata(formatter.Success, "Get all users successfully", users, formatter.Metadata{
+		JSON(formatter.NewSuccessResponseWithMetadata(formatter.Success, "Get all users successfully", resp, formatter.Metadata{
 			Page:         query.Page,
 			Limit:        query.Limit,
 			TotalPages:   int64(math.Ceil(float64(totalResults) / float64(query.Limit))),
@@ -79,7 +91,7 @@ func (u *UserHandlerImpl) GetUserByID(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "Invalid user ID")
 	}
 
-	user, err := u.UserService.GetUserByID(c.Context(), userID)
+	user, err := u.UserService.GetUserByID(c.UserContext(), userID)
 	if err != nil {
 		return err
 	}
@@ -112,12 +124,12 @@ func (u *UserHandlerImpl) GetUserByID(c *fiber.Ctx) error {
 func (u *UserHandlerImpl) CreateUser(c *fiber.Ctx) error {
 	req := new(model.CreateUserRequest)
 
-	if err := c.BodyParser(&req); err != nil {
+	if err := c.BodyParser(req); err != nil {
 		golog.Error("Error parsing request body", err)
 		return fiber.NewError(fiber.StatusBadRequest, "Invalid request body")
 	}
 
-	user, err := u.UserService.CreateUser(c.Context(), req)
+	user, err := u.UserService.CreateUser(c.UserContext(), req)
 	if err != nil {
 		return err
 	}
@@ -136,7 +148,7 @@ func (u *UserHandlerImpl) CreateUser(c *fiber.Ctx) error {
 
 // @Tags         Users
 // @Summary      Update a user
-// @Description  Update user by ID. Users can update only their own data; admins (manageUsers) can update any user. Provide at least one of name, email, or password.
+// @Description  Update user by ID. Users can update only their own data; admins (manageUsers) can update any user. Provide at least one of name, email, or password. Changing your own email or password also requires current_password; failed attempts are rate limited.
 // @Security     BearerAuth
 // @Accept       json
 // @Produce      json
@@ -146,9 +158,10 @@ func (u *UserHandlerImpl) CreateUser(c *fiber.Ctx) error {
 // @Success      200  {object}  model.UpdateUserResponse
 // @Failure      400  {object}  model.ErrorInvalidRequest  "Invalid user ID or request body"
 // @Failure      401  {object}  model.ErrorUnauthorized  "Invalid or missing access token"
-// @Failure      403  {object}  model.ErrorForbidden  "Insufficient permissions"
+// @Failure      403  {object}  model.ErrorForbidden  "Insufficient permissions, or wrong current_password"
 // @Failure      404  {object}  model.ErrorNotFound  "User not found"
 // @Failure      409  {object}  model.ErrorDuplicateEmail  "Email already in use"
+// @Failure      429  {object}  model.ErrorTooManyRequests  "Too many failed attempts"
 func (u *UserHandlerImpl) UpdateUser(c *fiber.Ctx) error {
 	req := new(model.UpdateUserRequest)
 	userID := c.Params("userId")
@@ -157,14 +170,20 @@ func (u *UserHandlerImpl) UpdateUser(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "Invalid user ID")
 	}
 
-	req.UserID = userID
-
-	if err := c.BodyParser(&req); err != nil {
+	if err := c.BodyParser(req); err != nil {
 		golog.Error("Error parsing request body", err)
 		return fiber.NewError(fiber.StatusBadRequest, "Invalid request body")
 	}
 
-	user, err := u.UserService.UpdateUser(c.Context(), req)
+	// Set after parsing so the request body can never choose which user is updated,
+	// or claim to be someone else to skip the current-password check.
+	req.UserID = userID
+	req.ActorID = ""
+	if actor, ok := c.Locals("user").(*domain.User); ok && actor != nil {
+		req.ActorID = actor.ID.String()
+	}
+
+	user, err := u.UserService.UpdateUser(c.UserContext(), req)
 	if err != nil {
 		return err
 	}
@@ -201,11 +220,11 @@ func (u *UserHandlerImpl) DeleteUser(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "Invalid user ID")
 	}
 
-	if err := u.TokenService.DeleteAllToken(c.Context(), userID); err != nil {
+	if err := u.TokenService.DeleteAllToken(c.UserContext(), userID); err != nil {
 		return err
 	}
 
-	if err := u.UserService.DeleteUser(c.Context(), userID); err != nil {
+	if err := u.UserService.DeleteUser(c.UserContext(), userID); err != nil {
 		return err
 	}
 

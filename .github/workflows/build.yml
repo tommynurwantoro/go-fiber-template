@@ -22,7 +22,7 @@ env:
   SMTP_FROM: support@yourapp.com
   OAUTH2_GOOGLE_CLIENT_ID: yourapps.googleusercontent.com
   OAUTH2_GOOGLE_CLIENT_SECRET: thisisasamplesecret
-  OAUTH2_REDIRECT_URL: http://localhost:8888/v1/auth/google-callback
+  OAUTH2_REDIRECT_URL: http://localhost:8888/auth/google-callback
 
 jobs:
   GoFiber:
@@ -49,7 +49,7 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@v4
         with:
-          go-version: "1.26"
+          go-version-file: go.mod
 
       - name: Wait for PostgreSQL to be ready
         run: |

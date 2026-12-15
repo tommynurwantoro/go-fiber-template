@@ -155,9 +155,11 @@ var ErrUserNotFound = errors.New("user not found")
 
 **Validation**: Request DTOs use go-playground/validator tags. Custom validators in `internal/pkg/validator/custom_validator.go`.
 
-**Fiber global middleware**: Registered in `internal/adapter/rest/fiber.go` (order matters): request ID (`traceId` context key), rate limiter on `/v1/auth`, helmet, compress, CORS, panic recover, and structured request logging via `middleware.Log` (uses the same `CodeMap` / `StatusMap` as the REST error handler). `X-Correlation-ID` overrides the trace ID when present.
+**Fiber global middleware**: Registered in `internal/adapter/rest/fiber.go` (order matters): panic recover, request ID (`traceId` context key), rate limiter on `/auth` (`rest.AuthRoutePrefix`), helmet, compress, CORS, and structured request logging with secrets redacted via `middleware.Log` (uses the same `CodeMap` / `StatusMap` as the REST error handler). `X-Correlation-ID` overrides the trace ID when present.
 
 ## Adding New Features
+
+Use the `adding-api-resource` project skill (`.claude/skills/adding-api-resource/SKILL.md`) for the full checklist, patterns and verification steps. Summary:
 
 1. **Create domain entity** in `internal/domain/` (if needed)
 2. **Create repository interface** in `internal/domain/repository/` with `//go:generate mockgen` directive
@@ -170,6 +172,8 @@ var ErrUserNotFound = errors.New("user not found")
 9. **Add routes** in `internal/application/router/router.go`
 10. **Generate mocks**: `go generate ./...`
 11. **Generate swagger docs**: `make swagger`
+12. **Map new domain errors** in both `CodeMap` and `StatusMap` (`internal/adapter/rest/error_mapper.go`), or they return 500
+13. **Add request DTOs** to `internal/application/model/model_test.go` so their validation tags are checked
 
 ## Mock Generation
 
