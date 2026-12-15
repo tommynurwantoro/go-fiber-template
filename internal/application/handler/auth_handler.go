@@ -27,6 +27,7 @@ const (
 	oauthStateMaxAge = 300 // seconds the user has to finish the Google consent screen
 
 	backgroundTaskTimeout = time.Minute
+	revokeTimeout         = 10 * time.Second
 )
 
 func randomState() (string, error) {
@@ -61,6 +62,14 @@ type AuthHandlerImpl struct {
 
 	// background runs work after the response; nil means a new goroutine.
 	background func(task func())
+	tasks      backgroundTasks
+}
+
+// WaitForBackgroundTasks lets emails queued by earlier requests finish, up to
+// timeout. Call it on shutdown after HTTP has drained and before the database
+// closes. Work scheduled after this call runs inline. Reports whether all finished.
+func (a *AuthHandlerImpl) WaitForBackgroundTasks(timeout time.Duration) bool {
+	return a.tasks.wait(timeout)
 }
 
 // @Tags         Auth
@@ -110,15 +119,37 @@ func (a *AuthHandlerImpl) Register(c *fiber.Ctx) error {
 // the same per-account cooldown: registering someone else's address repeatedly
 // cannot flood their inbox.
 func (a *AuthHandlerImpl) sendAccountExistsEmail(ctx context.Context, email string) {
+	a.sendResetLink(ctx, email, a.EmailAdapter.SendAccountExistsEmail, "account-exists email")
+}
+
+// sendResetLink issues a reset token for email and mails it with send. Unknown
+// emails and requests within the cooldown send nothing. If the email cannot be
+// sent, the token is revoked: otherwise it would hold the cooldown and block
+// the retry with no link in anyone's inbox.
+func (a *AuthHandlerImpl) sendResetLink(
+	ctx context.Context, email string, send func(to, token string) error, what string,
+) {
 	resetToken, err := a.TokenService.GenerateResetPasswordToken(ctx, &model.ForgotPasswordRequest{Email: email})
 	if err != nil {
-		if !errors.Is(err, myerrors.ErrResetPasswordCooldown) {
-			golog.Error("Error generating reset token for account-exists email", err)
+		if !errors.Is(err, myerrors.ErrUserNotFound) && !errors.Is(err, myerrors.ErrResetPasswordCooldown) {
+			golog.Error("Error generating reset password token for "+what, err)
 		}
 		return
 	}
-	if sendErr := a.EmailAdapter.SendAccountExistsEmail(email, resetToken.Token); sendErr != nil {
-		golog.Error("Error sending account-exists email", sendErr)
+
+	sendErr := send(email, resetToken.Token)
+	if sendErr == nil {
+		return
+	}
+	golog.Error("Error sending "+what, sendErr)
+
+	// Fresh deadline: the send may have used up ctx.
+	revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	defer cancel()
+	if _, revokeErr := a.TokenService.ConsumeToken(
+		revokeCtx, resetToken.Token, domain.TokenTypeResetPassword,
+	); revokeErr != nil {
+		golog.Error("Error revoking unsent reset password token", revokeErr)
 	}
 }
 
@@ -262,20 +293,7 @@ func (a *AuthHandlerImpl) ForgotPassword(c *fiber.Ctx) error {
 	a.runInBackground(func() {
 		bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backgroundTaskTimeout)
 		defer cancel()
-
-		resetPasswordToken, err := a.TokenService.GenerateResetPasswordToken(
-			bgCtx, &model.ForgotPasswordRequest{Email: email},
-		)
-		if err != nil {
-			// Unknown email, or a link already went out moments ago: nothing to send.
-			if !errors.Is(err, myerrors.ErrUserNotFound) && !errors.Is(err, myerrors.ErrResetPasswordCooldown) {
-				golog.Error("Error generating reset password token", err)
-			}
-			return
-		}
-		if sendErr := a.EmailAdapter.SendResetPasswordEmail(email, resetPasswordToken.Token); sendErr != nil {
-			golog.Error("Error sending reset password email", sendErr)
-		}
+		a.sendResetLink(bgCtx, email, a.EmailAdapter.SendResetPasswordEmail, "reset password email")
 	})
 
 	return c.Status(fiber.StatusOK).JSON(formatter.NewSuccessResponse(
@@ -284,20 +302,33 @@ func (a *AuthHandlerImpl) ForgotPassword(c *fiber.Ctx) error {
 }
 
 // runInBackground runs task after the response is sent. Tests replace a.background
-// to run it inline. A panic is logged rather than crashing the process, since the
-// recover middleware only covers the request goroutine.
+// to capture it. A panic is logged rather than crashing the process, since the
+// recover middleware only covers the request goroutine. The task must not keep
+// a reference into the request after the handler returns; the app copies request
+// values (fiber Immutable), but the fiber.Ctx itself is reused.
 func (a *AuthHandlerImpl) runInBackground(task func()) {
-	run := a.background
-	if run == nil {
-		run = func(f func()) { go f() }
-	}
-	run(func() {
+	safe := func() {
 		defer func() {
 			if r := recover(); r != nil {
 				golog.Error("Panic in background task", fmt.Errorf("%v", r))
 			}
 		}()
 		task()
+	}
+
+	if !a.tasks.start() {
+		// Shutting down: a goroutine might not finish before the database closes.
+		safe()
+		return
+	}
+
+	run := a.background
+	if run == nil {
+		run = func(f func()) { go f() }
+	}
+	run(func() {
+		defer a.tasks.done()
+		safe()
 	})
 }
 

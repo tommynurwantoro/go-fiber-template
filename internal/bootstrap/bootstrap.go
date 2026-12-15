@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"app/config"
 	"app/internal/adapter/rest"
+	"app/internal/application/handler"
 	"app/internal/pkg/validator"
 	"context"
 	"errors"
@@ -70,6 +71,14 @@ func RunService(conf *config.Config) {
 	// which would close the database before Fiber finishes in-flight requests.
 	if err := fiberApp.Shutdown(); err != nil {
 		golog.Error("HTTP server shutdown", err)
+	}
+
+	// Then let emails queued by finished requests (register, forgot-password) go
+	// out while the database is still open.
+	if authHandler, found := appContainer.GetServiceOrNil("authHandler").(*handler.AuthHandlerImpl); found {
+		if !authHandler.WaitForBackgroundTasks(fiberApp.ShutdownTimeout()) {
+			golog.Error("Background tasks still running at shutdown", errors.New("timed out waiting for emails"))
+		}
 	}
 
 	appContainer.Shutdown()

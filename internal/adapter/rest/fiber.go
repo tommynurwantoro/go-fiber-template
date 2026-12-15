@@ -43,12 +43,16 @@ func (f *Fiber) Startup() error {
 		Prefork:       f.Conf.Http.Prefork,
 		CaseSensitive: true,
 		AppName:       f.Conf.AppName,
-		ErrorHandler:  ErrorHandler(CodeMap, StatusMap),
-		JSONEncoder:   json.Marshal,
-		JSONDecoder:   json.Unmarshal,
-		ReadTimeout:   f.Conf.Http.ReadTimeout,
-		WriteTimeout:  f.Conf.Http.WriteTimeout,
-		ProxyHeader:   f.Conf.Http.ProxyHeader,
+		// Copy request values instead of pointing into fasthttp's reused buffer, so a
+		// string from BodyParser, Params, Query or a header stays valid after the
+		// handler returns (background emails, caches, limiter keys).
+		Immutable:    true,
+		ErrorHandler: ErrorHandler(CodeMap, StatusMap),
+		JSONEncoder:  json.Marshal,
+		JSONDecoder:  json.Unmarshal,
+		ReadTimeout:  f.Conf.Http.ReadTimeout,
+		WriteTimeout: f.Conf.Http.WriteTimeout,
+		ProxyHeader:  f.Conf.Http.ProxyHeader,
 		// c.IP() (used in logs) only reads ProxyHeader for requests from our proxies.
 		EnableTrustedProxyCheck: f.Conf.Http.ProxyHeader != "",
 		TrustedProxies:          f.Conf.Http.TrustedProxies,
@@ -74,11 +78,15 @@ func (f *Fiber) Startup() error {
 // the container shuts down the database, and the container calls it again.
 func (f *Fiber) Shutdown() error {
 	f.shutdownOnce.Do(func() {
-		timeout := f.Conf.Http.ShutdownTimeout
-		if timeout <= 0 {
-			timeout = defaultShutdownTimeout
-		}
-		f.shutdownErr = f.ShutdownWithTimeout(timeout)
+		f.shutdownErr = f.ShutdownWithTimeout(f.ShutdownTimeout())
 	})
 	return f.shutdownErr
+}
+
+// ShutdownTimeout is http.shutdown_timeout, or 15s when unset.
+func (f *Fiber) ShutdownTimeout() time.Duration {
+	if f.Conf.Http.ShutdownTimeout <= 0 {
+		return defaultShutdownTimeout
+	}
+	return f.Conf.Http.ShutdownTimeout
 }

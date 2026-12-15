@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -293,7 +294,56 @@ func TestForgotPassword_RespondsBeforeLookingUpTheEmail(t *testing.T) {
 	d.tokens.EXPECT().GenerateResetPasswordToken(gomock.Any(), &model.ForgotPasswordRequest{Email: "a@example.com"}).
 		Return(&domain.Token{Token: "reset"}, nil)
 	d.email.EXPECT().SendResetPasswordEmail("a@example.com", "reset").Return(errors.New("smtp down"))
+	d.tokens.EXPECT().ConsumeToken(gomock.Any(), "reset", domain.TokenTypeResetPassword).Return(nil, nil)
 	d.flush() // a send failure is logged, never surfaced
+}
+
+// Regression: an unsent reset token still held the 5-minute cooldown, so after an
+// SMTP hiccup every retry answered "sent" and sent nothing.
+func TestResetLinks_UnsentTokenIsRevoked(t *testing.T) {
+	cases := map[string]func(d *handlerDeps) *http.Request{
+		"forgot-password": func(d *handlerDeps) *http.Request {
+			d.email.EXPECT().SendResetPasswordEmail("a@example.com", "r").Return(errors.New("smtp down"))
+			return jsonReq(http.MethodPost, "/auth/forgot-password", `{"email":"a@example.com"}`)
+		},
+		"register, account exists": func(d *handlerDeps) *http.Request {
+			d.auth.EXPECT().Register(gomock.Any(), gomock.Any()).Return(nil, myerrors.ErrEmailAlreadyInUse)
+			d.email.EXPECT().SendAccountExistsEmail("a@example.com", "r").Return(errors.New("smtp down"))
+			return jsonReq(http.MethodPost, "/auth/register", registerBody)
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			d := newDeps(t)
+			req := setup(d)
+			d.tokens.EXPECT().GenerateResetPasswordToken(gomock.Any(), gomock.Any()).Return(&domain.Token{Token: "r"}, nil)
+			d.tokens.EXPECT().ConsumeToken(gomock.Any(), "r", domain.TokenTypeResetPassword).Return(nil, nil)
+			do(t, newApp(d, nil), req)
+			d.flush()
+		})
+	}
+}
+
+// Regression: shutdown closed the database without waiting for emails that
+// finished requests had queued, so they were lost during every deploy.
+func TestWaitForBackgroundTasks_WaitsForQueuedWork(t *testing.T) {
+	h := &AuthHandlerImpl{}
+	release := make(chan struct{})
+	var finished atomic.Bool
+	h.runInBackground(func() {
+		<-release
+		finished.Store(true)
+	})
+
+	assert.False(t, h.WaitForBackgroundTasks(20*time.Millisecond), "reports work still running")
+	close(release)
+	assert.True(t, h.WaitForBackgroundTasks(time.Second))
+	assert.True(t, finished.Load())
+
+	// After shutdown starts, new work runs before runInBackground returns.
+	ranInline := false
+	h.runInBackground(func() { ranInline = true })
+	assert.True(t, ranInline)
 }
 
 func TestForgotPassword_InvalidEmailIsRejectedUpFront(t *testing.T) {
