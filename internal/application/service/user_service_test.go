@@ -1045,7 +1045,9 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_VerifiedLocalAccountIsLinked
 	s.Equal(s.hashedPass, result.Password)
 }
 
-func (s *userServiceTestSuite) TestCreateGoogleUser_RevokeErrorFailsSignIn() {
+// The takeover already bumped token_version, so old sessions are dead; a failed
+// row cleanup must not fail the rightful owner's sign-in.
+func (s *userServiceTestSuite) TestCreateGoogleUser_TokenCleanupFailureIsNotFatal() {
 	req := &model.CreateGoogleUserRequest{Name: "G", Email: "owner@example.com", VerifiedEmail: true}
 	existing := &domain.User{ID: s.testUUID, Email: req.Email, Password: s.hashedPass}
 
@@ -1056,8 +1058,10 @@ func (s *userServiceTestSuite) TestCreateGoogleUser_RevokeErrorFailsSignIn() {
 
 	result, err := s.userService.CreateGoogleUser(s.ctx, req)
 
-	s.ErrorIs(err, myerrors.ErrDeleteAllTokenFailed)
-	s.Nil(result)
+	s.Require().NoError(err)
+	s.True(result.VerifiedEmail)
+	s.Empty(result.Password)
+	s.Equal(1, result.TokenVersion, "the returned user matches the bumped version")
 }
 
 func (s *userServiceTestSuite) TestMarkEmailVerified_UsesBoundEmail() {

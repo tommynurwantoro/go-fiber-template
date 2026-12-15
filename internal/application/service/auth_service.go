@@ -9,6 +9,8 @@ import (
 	"app/internal/pkg/validator"
 	"context"
 	"errors"
+
+	"github.com/tommynurwantoro/golog"
 )
 
 //go:generate mockgen -source=auth_service.go -destination=mocks/auth_service.go -package=mocks
@@ -149,7 +151,12 @@ func (s *AuthServiceImpl) ResetPassword(ctx context.Context, req *model.ResetPas
 		return errUpdate
 	}
 
-	return s.TokenService.DeleteAllToken(ctx, userID)
+	// The password is saved and the link used up: failing here would tell the user
+	// the reset failed while the new password is live, and the link cannot be retried.
+	if errRevoke := s.TokenService.DeleteAllToken(ctx, userID); errRevoke != nil {
+		golog.Error("Error deleting tokens after password reset", errRevoke)
+	}
+	return nil
 }
 
 func (s *AuthServiceImpl) VerifyEmail(ctx context.Context, req *model.VerifyEmailRequest) error {

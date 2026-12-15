@@ -540,7 +540,9 @@ func (s *authServiceTestSuite) TestResetPassword_UpdatePassError() {
 	s.ErrorIs(s.authService.ResetPassword(s.ctx, req), myerrors.ErrUserNotFound)
 }
 
-func (s *authServiceTestSuite) TestResetPassword_RevokeSessionsError() {
+// Regression: a failed token cleanup turned a reset that had worked (password
+// saved, link used up) into a 500, and the link could not be retried.
+func (s *authServiceTestSuite) TestResetPassword_TokenCleanupFailureIsNotFatal() {
 	req := &model.ResetPasswordRequest{Token: "reset-token", Password: "NewPassw0rd!"}
 	userID := s.testUUID.String()
 	s.mockValidator.EXPECT().Validate(s.ctx, req).Return(nil)
@@ -550,7 +552,7 @@ func (s *authServiceTestSuite) TestResetPassword_RevokeSessionsError() {
 	s.mockUserSvc.EXPECT().UpdatePassOrVerify(s.ctx, gomock.Any(), userID).Return(nil)
 	s.mockTokenSvc.EXPECT().DeleteAllToken(s.ctx, userID).Return(myerrors.ErrDeleteAllTokenFailed)
 
-	s.ErrorIs(s.authService.ResetPassword(s.ctx, req), myerrors.ErrDeleteAllTokenFailed)
+	s.NoError(s.authService.ResetPassword(s.ctx, req))
 }
 
 // Regression: a reset link sent to the old address still worked after the account

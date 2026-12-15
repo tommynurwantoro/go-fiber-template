@@ -260,8 +260,10 @@ func (u *UserServiceImpl) CreateGoogleUser(
 		if errTakeOver := u.UserRepository.TakeOverUnverified(ctx, id); errTakeOver != nil {
 			return nil, errTakeOver
 		}
+		// TakeOverUnverified bumped token_version, which already rejects every old
+		// token; deleting the rows is cleanup and must not fail the sign-in.
 		if errRevoke := u.TokenRepository.DeleteAll(ctx, id); errRevoke != nil {
-			return nil, errRevoke
+			golog.Error("Error deleting tokens after account takeover", errRevoke)
 		}
 		userFromDB.VerifiedEmail = true
 		userFromDB.Password = ""
