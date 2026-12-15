@@ -1,6 +1,6 @@
 # Go Fiber Template
 
-![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat&logo=go)
+![Go Version](https://img.shields.io/badge/Go-1.27.4+-00ADD8?style=flat&logo=go)
 [![Go Report Card](https://goreportcard.com/badge/github.com/tommynurwantoro/go-fiber-template)](https://goreportcard.com/report/github.com/tommynurwantoro/go-fiber-template)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](http://makeapullrequest.com)

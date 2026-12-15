@@ -20,6 +20,6 @@ jobs:
           # Pin it to go.mod: a Go newer than the one golangci-lint was built with
           # fails typecheck with "export data version N is greater than maximum supported".
           go_version_file: go.mod
-          golangci_lint_version: v2.10.1
+          golangci_lint_version: v2.15.0
           golangci_lint_flags: "--config=.golangci.yml --tests=false"
           cache: false
