@@ -157,6 +157,10 @@ var ErrUserNotFound = errors.New("user not found")
 
 **Fiber global middleware**: Registered in `internal/adapter/rest/fiber.go` (order matters): panic recover, request ID (`traceId` context key), rate limiter on `/auth` (`rest.AuthRoutePrefix`), helmet, compress, CORS, and structured request logging with secrets redacted via `middleware.Log` (uses the same `CodeMap` / `StatusMap` as the REST error handler). `X-Correlation-ID` overrides the trace ID when present.
 
+## Code Style and Definition of Done
+
+Before writing or changing any Go code, read the `following-project-conventions` project skill (`.claude/skills/following-project-conventions/SKILL.md`): the shape of each layer, where tests go and which helpers they use, and the checks (gofmt, `golangci-lint run --tests=false`, tests, swagger) that must pass before work is done.
+
 ## Adding New Features
 
 Use the `adding-api-resource` project skill (`.claude/skills/adding-api-resource/SKILL.md`) for the full checklist, patterns and verification steps. Summary:
